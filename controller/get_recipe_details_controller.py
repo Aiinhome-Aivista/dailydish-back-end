@@ -168,20 +168,38 @@ Return ONLY the JSON object mapping each ingredient to its per-100g nutrition da
                 raw_content = raw_content.replace('```', '').strip()
             
             nutrition_db = json.loads(raw_content)
-            
-            # Validate that we got data for all ingredients
+
+            # Case-insensitive lookup + safe fallback for missing spices/items like Salt
+            lower_map = {str(k).strip().lower(): v for k, v in nutrition_db.items() if isinstance(v, dict)}
+            normalized_db = {}
+            required_keys = ['calories', 'protein', 'fat', 'carbs', 'fiber']
+
             for ing_name in ingredient_names:
-                if ing_name not in nutrition_db:
-                    raise Exception(f"Missing nutrition data for: {ing_name}")
-                
-                # Validate structure
-                required_keys = ['calories', 'protein', 'fat', 'carbs', 'fiber']
-                for key in required_keys:
-                    if key not in nutrition_db[ing_name]:
-                        raise Exception(f"Missing '{key}' for {ing_name}")
-            
-            print(f"Nutrition database fetched successfully")
-            return nutrition_db
+                ing_lower = ing_name.strip().lower()
+                matched = lower_map.get(ing_lower)
+
+                if not matched:
+                    # Try partial match
+                    for k_low, k_val in lower_map.items():
+                        if ing_lower in k_low or k_low in ing_lower:
+                            matched = k_val
+                            break
+
+                if not matched:
+                    if 'salt' in ing_lower or 'water' in ing_lower:
+                        matched = {"calories": 0, "protein": 0, "fat": 0, "carbs": 0, "fiber": 0}
+                    elif any(sp in ing_lower for sp in ['pepper', 'turmeric', 'cumin', 'chili', 'masala', 'coriander', 'oregano', 'basil']):
+                        matched = {"calories": 280, "protein": 10, "fat": 6, "carbs": 50, "fiber": 15}
+                    else:
+                        matched = {"calories": 50, "protein": 2, "fat": 0.5, "carbs": 10, "fiber": 1.5}
+                    print(f"Using fallback nutrition data for missing item: {ing_name}")
+
+                normalized_db[ing_name] = {
+                    key: float(matched.get(key, 0) or 0) for key in required_keys
+                }
+
+            print("Nutrition database fetched successfully")
+            return normalized_db
             
         except json.JSONDecodeError as je:
             last_error = f"JSON parsing error: {str(je)}"

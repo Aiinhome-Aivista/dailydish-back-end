@@ -3,7 +3,14 @@ from flask_cors import CORS
 from controller.common_ingredients_controller import get_cuisine_common_items_controller
 from controller.save_meal_controller import delete_saved_meal_controller, get_saved_meal_controller, save_meal_controller
 from middleware.auth_middleware import token_required
-from controller.register_login_controller import register_controller, login_controller
+from controller.register_login_controller import (
+    register_controller,
+    login_controller,
+    check_email_controller,
+    google_auth_controller,
+    send_password_reset_otp_controller,
+    reset_password_controller
+)
 from controller.recipe_controller import generate_recipe_controller
 from controller.doctor_foody_controller import doctor_foody_chat_controller
 from controller.save_recipe_controller import delete_saved_recipe_controller, get_saved_recipes_controller, save_menu_controller
@@ -39,10 +46,34 @@ def register():
     response, status_code = register_controller(data)
     return jsonify(response), status_code
 
+@app.route('/check-email', methods=['GET'])
+def check_email():
+    email = request.args.get('email', '')
+    response, status_code = check_email_controller(email)
+    return jsonify(response), status_code
+
 @app.route('/login', methods=['POST'])
 def login():
     data = request.get_json()
     response, status_code = login_controller(data)
+    return jsonify(response), status_code
+
+@app.route('/google-auth', methods=['POST'])
+def google_auth():
+    data = request.get_json() or {}
+    response, status_code = google_auth_controller(data)
+    return jsonify(response), status_code
+
+@app.route('/forgot-password/send-otp', methods=['POST'])
+def forgot_password_send_otp():
+    data = request.get_json() or {}
+    response, status_code = send_password_reset_otp_controller(data)
+    return jsonify(response), status_code
+
+@app.route('/forgot-password/reset', methods=['POST'])
+def forgot_password_reset():
+    data = request.get_json() or {}
+    response, status_code = reset_password_controller(data)
     return jsonify(response), status_code
 
 @app.route('/generate-recipe', methods=['POST'])

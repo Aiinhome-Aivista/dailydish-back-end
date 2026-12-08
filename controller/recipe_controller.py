@@ -183,9 +183,9 @@ class IngredientValidator:
                                 "source": "USDA"
                             }
                     
-                    # Results found but no good match
-                    print(f"  USDA: '{ingredient_name}' - results found but no close match")
-                    return {"valid": False, "checked": True, "source": "USDA-no-match"}
+                    # Results found in USDA but no close description match -> try fallback list
+                    print(f"  USDA: '{ingredient_name}' - results found but no close match - trying fallback")
+                    return {"checked": False}
                 
                 # No results - DON'T reject immediately, let fallback handle it
                 print(f"  USDA: No results for '{ingredient_name}' - trying fallback")

@@ -1427,10 +1427,10 @@ Respond with only valid JSON, no other text."""
                 return {
                     "status": "error",
                     "bot_name": "Doctor Foody",
-                    "message": "Failed to generate recipes.",
+                    "message": recipe_list.get("message", "Failed to generate recipes."),
                     "collected_data": collected,
                     "missing_fields": []
-                }, 500
+                }, status
         except Exception as e:
             return {
                 "status": "error",
