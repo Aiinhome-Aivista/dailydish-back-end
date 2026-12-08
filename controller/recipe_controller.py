@@ -5,6 +5,7 @@ import requests
 import os
 import json
 import re
+from services.llm_service import call_llm
 import base64
 from functools import lru_cache
 from database.db import get_db_connection 
@@ -307,32 +308,20 @@ class IngredientValidator:
 # ============================================================================
 # GEMINI-POWERED IMAGE GENERATION HELPER
 # ============================================================================
+def _build_image_url(encoded_prompt: str) -> str:
+    base_url = os.getenv("IMAGE_GENERATION_BASE_URL", "").strip().rstrip("/")
+    if not base_url:
+        raise ValueError("IMAGE_GENERATION_BASE_URL is not set in .env")
+    return f"{base_url}/{encoded_prompt}?width=800&height=600&nologo=true"
+
+
 def generate_image_with_gemini(menu_name):
     """
-    Generate recipe image using Gemini API to create detailed prompt,
-    then use Pollinations AI for actual image generation
+    Generate recipe image using configured LLM (image_prompt scenario) to create detailed prompt,
+    then use IMAGE_GENERATION_BASE_URL from .env for actual image generation
     """
-    gemini_api_key = os.getenv("GEMINI_API_KEY")
-    model_name = os.getenv("MODEL_NAME", "gemini-2.0-flash-exp")
-    
-    if not gemini_api_key:
-        print(" Warning: GEMINI_API_KEY not found, using simple image generation")
-        clean_name = "".join(char for char in menu_name if char.isalnum() or char.isspace())
-        search_query = clean_name.replace(" ", ",")
-        return f"https://image.pollinations.ai/prompt/{search_query}%20food%20realistic?width=800&height=600&nologo=true"
-    
     try:
-        # Step 1: Use Gemini to create a detailed, artistic image prompt
-        api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_api_key}"
-        
-        headers = {
-            "Content-Type": "application/json"
-        }
-        
-        payload = {
-            "contents": [{
-                "parts": [{
-                    "text": f"""Create a detailed, professional image prompt for food photography of "{menu_name}".
+        prompt_text = f"""Create a detailed, professional image prompt for food photography of "{menu_name}".
 
 Requirements:
 - Describe the dish's appearance, colors, textures
@@ -342,54 +331,39 @@ Requirements:
 - Keep it under 150 characters for image generation API
 
 Return ONLY the prompt text, nothing else."""
-                }]
-            }],
-            "generationConfig": {
-                "temperature": 0.7,
-                "topK": 40,
-                "topP": 0.95,
-                "maxOutputTokens": 200
-            }
-        }
-        
+
         print(f" Generating detailed prompt for: {menu_name}")
-        response = requests.post(api_url, json=payload, headers=headers, timeout=30)
-        
-        if response.status_code == 200:
-            result = response.json()
-            
-            # Extract generated text
-            if 'candidates' in result and len(result['candidates']) > 0:
-                candidate = result['candidates'][0]
-                if 'content' in candidate and 'parts' in candidate['content']:
-                    generated_prompt = candidate['content']['parts'][0].get('text', '').strip()
-                    
-                    if generated_prompt:
-                        # Step 2: Use the detailed prompt with Pollinations AI
-                        # Clean and URL-encode the prompt
-                        clean_prompt = generated_prompt.replace('\n', ' ').replace('"', '').strip()
-                        # Limit to 150 chars for URL safety
-                        if len(clean_prompt) > 150:
-                            clean_prompt = clean_prompt[:147] + "..."
-                        
-                        encoded_prompt = requests.utils.quote(clean_prompt)
-                        image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=800&height=600&nologo=true"
-                        
-                        print(f" ✓ Generated prompt: {clean_prompt[:80]}...")
-                        print(f" ✓ Image URL created successfully")
-                        return image_url
-        
-        # Fallback if Gemini fails
-        print(f" Gemini prompt generation failed, using simple method")
+        generated_prompt = call_llm(
+            prompt_text,
+            json_mode=False,
+            temperature=0.7,
+            max_tokens=200,
+            scenario="image_prompt"
+        )
+
+        if generated_prompt:
+            clean_prompt = generated_prompt.replace('\n', ' ').replace('"', '').strip()
+            if len(clean_prompt) > 150:
+                clean_prompt = clean_prompt[:147] + "..."
+
+            encoded_prompt = requests.utils.quote(clean_prompt)
+            image_url = _build_image_url(encoded_prompt)
+
+            print(f" ✓ Generated prompt: {clean_prompt[:80]}...")
+            print(f" ✓ Image URL created successfully")
+            return image_url
+
+        # Fallback if prompt generation returns empty
+        print(" Prompt generation failed, using simple method")
         clean_name = "".join(char for char in menu_name if char.isalnum() or char.isspace())
         search_query = clean_name.replace(" ", ",")
-        return f"https://image.pollinations.ai/prompt/{search_query}%20food%20realistic?width=800&height=600&nologo=true"
-        
+        return _build_image_url(f"{search_query}%20food%20realistic")
+
     except Exception as e:
-        print(f" Gemini error: {str(e)}, using fallback")
+        print(f" Image prompt error: {str(e)}, using fallback")
         clean_name = "".join(char for char in menu_name if char.isalnum() or char.isspace())
         search_query = clean_name.replace(" ", ",")
-        return f"https://image.pollinations.ai/prompt/{search_query}%20food%20realistic?width=800&height=600&nologo=true"
+        return _build_image_url(f"{search_query}%20food%20realistic")
 
 # ============================================================================
 # MAIN RECIPE CONTROLLER - IMPROVED JSON PARSING & PROMPT
@@ -484,33 +458,16 @@ Return a JSON array with {dynamic_limit} objects. Example for 3 recipes:
 CRITICAL: Return ONLY the JSON array with {dynamic_limit} items. No text before or after.
 """
 
-    api_url = os.getenv("MISTRAL_API_URL")
-    model = os.getenv("MISTRAL_MODEL")
-
-    payload = {
-        "model": model,
-        "prompt": prompt,
-        "stream": False,
-        "options": {
-            "temperature": 0.8,
-            "top_p": 0.9,
-            "num_predict": 4000
-        }
-    }
-
-    headers = {"Content-Type": "application/json"}
-
     try:
         print(f" Generating {dynamic_limit} recipes...")
-        response = requests.post(api_url, json=payload, headers=headers, timeout=1000)
-        
-        if response.status_code != 200:
-            print(f" Mistral API error: {response.status_code}")
-            return {"status": "error", "message": f"AI API error: {response.status_code}"}, 500
-        
-        result = response.json()
-        raw_content = result.get('response', '')
-        
+        raw_content = call_llm(
+            prompt,
+            json_mode=False,
+            temperature=0.8,
+            max_tokens=4000,
+            scenario="recipe_generation"
+        )
+
         if not raw_content:
             print(" AI returned empty response")
             return {"status": "error", "message": "AI returned empty content."}, 500

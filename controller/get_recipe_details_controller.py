@@ -1,6 +1,7 @@
 import requests
 import os
 import json
+from services.llm_service import call_llm, clean_json_response
 import re
 from database.db import get_db_connection
 
@@ -132,42 +133,23 @@ RESPONSE FORMAT (strict JSON):
 Return ONLY the JSON object mapping each ingredient to its per-100g nutrition data.
 """
 
-    api_url = os.getenv("MISTRAL_API_URL")
-    model = os.getenv("MISTRAL_MODEL")
-
-    if not api_url or not model:
-        raise Exception("MISTRAL_API_URL or MISTRAL_MODEL environment variables not set")
-
-    payload = {
-        "model": model,
-        "prompt": prompt,
-        "stream": False,
-        "format": "json",
-        "options": {"temperature": 0.1}
-    }
-
     max_retries = 3
     last_error = None
     
     for attempt in range(max_retries):
         try:
             print(f"Fetching nutrition database from LLM, attempt {attempt + 1}/{max_retries}...")
-            response = requests.post(api_url, json=payload, timeout=700)
-            response.raise_for_status()
-            result = response.json()
-            
-            raw_content = result.get('response', '').strip()
+            raw_content = call_llm(
+                prompt,
+                json_mode=True,
+                temperature=0.1,
+                scenario="recipe_details"
+            )
             
             if not raw_content:
                 raise Exception("Empty response from LLM")
             
-            # Clean up response
-            if raw_content.startswith('```json'):
-                raw_content = raw_content.replace('```json', '').replace('```', '').strip()
-            elif raw_content.startswith('```'):
-                raw_content = raw_content.replace('```', '').strip()
-            
-            nutrition_db = json.loads(raw_content)
+            nutrition_db = clean_json_response(raw_content)
 
             # Case-insensitive lookup + safe fallback for missing spices/items like Salt
             lower_map = {str(k).strip().lower(): v for k, v in nutrition_db.items() if isinstance(v, dict)}
@@ -441,20 +423,6 @@ CRITICAL RULES:
 - Be realistic and scientific in scoring
 """
 
-    api_url = os.getenv("MISTRAL_API_URL")
-    model = os.getenv("MISTRAL_MODEL")
-
-    if not api_url or not model:
-        raise Exception("MISTRAL_API_URL or MISTRAL_MODEL environment variables not set")
-
-    payload = {
-        "model": model,
-        "prompt": prompt,
-        "stream": False,
-        "format": "json",
-        "options": {"temperature": 0.2}
-    }
-
     # Retry logic with 3 attempts
     max_retries = 3
     last_error = None
@@ -462,22 +430,17 @@ CRITICAL RULES:
     for attempt in range(max_retries):
         try:
             print(f"Suitability analysis attempt {attempt + 1}/{max_retries}...")
-            response = requests.post(api_url, json=payload, timeout=700)
-            response.raise_for_status()
-            result = response.json()
-            
-            raw_content = result.get('response', '').strip()
+            raw_content = call_llm(
+                prompt,
+                json_mode=True,
+                temperature=0.2,
+                scenario="recipe_details"
+            )
             
             if not raw_content:
                 raise Exception("Empty response from LLM")
             
-            # Clean up response - remove markdown code blocks if present
-            if raw_content.startswith('```json'):
-                raw_content = raw_content.replace('```json', '').replace('```', '').strip()
-            elif raw_content.startswith('```'):
-                raw_content = raw_content.replace('```', '').strip()
-            
-            suitability_data = json.loads(raw_content)
+            suitability_data = clean_json_response(raw_content)
             
             # Validate response structure
             required_keys = ['child', 'adult', 'senior']
@@ -718,28 +681,18 @@ FINAL VERIFICATION:
 - Steps written in natural language with embedded times ✓
     """
 
-    api_url = os.getenv("MISTRAL_API_URL")
-    model = os.getenv("MISTRAL_MODEL")
-
-    payload = {
-        "model": model,
-        "prompt": prompt,
-        "stream": False,
-        "format": "json",
-        "options": {"temperature": 0.1}
-    }
-
     try:
-        response = requests.post(api_url, json=payload, timeout=700)
-        response.raise_for_status()
-        result = response.json()
-        
-        raw_content = result.get('response')
+        raw_content = call_llm(
+            prompt,
+            json_mode=True,
+            temperature=0.1,
+            scenario="recipe_details"
+        )
 
         if not raw_content:
             return {"status": "error", "message": "AI returned an empty response."}, 500
 
-        recipe_details = json.loads(raw_content.strip())
+        recipe_details = clean_json_response(raw_content)
         
         # STRICT VALIDATION: Check for extra ingredients
         user_ingredient_names = {ing['name'].lower() for ing in user_context['ingredients']}

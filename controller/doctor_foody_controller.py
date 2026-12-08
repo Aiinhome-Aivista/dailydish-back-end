@@ -1,8 +1,8 @@
 import os
 import re
-import requests
 import json
 from typing import Dict, List, Tuple, Optional
+from services.llm_service import call_llm, clean_json_response
 
 class DoctorFoodyController:
     """
@@ -23,10 +23,6 @@ class DoctorFoodyController:
     """
     
     def __init__(self):
-        # LLM API configuration
-        self.llm_api_url = os.getenv('MISTRAL_API_URL', 'http://localhost:11434/api/generate')
-        self.llm_model = os.getenv('MISTRAL_MODEL', 'mistral')
-        
         # Cache for LLM validation results (improves performance)
         self._validation_cache = {}
         
@@ -273,31 +269,12 @@ Examples:
 - "500g chicken" → {{"possible": false, "reason": "Needs salt and oil minimum", "suggested_spices": ["salt", "oil", "pepper"]}}
 """
 
-            payload = {
-                "model": self.llm_model,
-                "prompt": prompt,
-                "stream": False,
-                "format": "json",
-                "options": {"temperature": 0.3}
-            }
-            
-            response = requests.post(self.llm_api_url, json=payload, timeout=850)
-            
-            if response.status_code != 200:
-                print(f" Feasibility check failed: {response.status_code}")
-                return {"possible": True, "suggested_spices": [], "reason": ""}
-            
-            result = response.json()
-            raw_content = result.get('response', '').strip()
-            
+            raw_content = call_llm(prompt, json_mode=True, temperature=0.3, scenario="doctor_foody_chat")
+
             if not raw_content:
                 return {"possible": True, "suggested_spices": [], "reason": ""}
-            
-            # Clean JSON
-            if raw_content.startswith('```'):
-                raw_content = raw_content.split('```json')[-1].split('```')[0].strip()
-            
-            feasibility = json.loads(raw_content)
+
+            feasibility = clean_json_response(raw_content)
             
             print(f" Recipe feasibility: {feasibility.get('possible')}, Suggested: {feasibility.get('suggested_spices', [])}")
             
@@ -356,25 +333,13 @@ Examples:
 Phrase: "{phrase}"
 """
 
-            payload = {
-                "model": self.llm_model,
-                "prompt": prompt,
-                "stream": False,
-                "format": "json",
-                "options": {"temperature": 0.1, "num_predict": 50}
-            }
-            
-            response = requests.post(self.llm_api_url, json=payload, timeout=800)
-            
-            if response.status_code == 200:
-                result = response.json()
-                raw_content = result.get('response', '').strip()
-                
-                if raw_content:
-                    data = json.loads(raw_content)
-                    is_compound = data.get('is_compound', False)
-                    self._validation_cache[phrase] = is_compound
-                    return is_compound
+            raw_content = call_llm(prompt, json_mode=True, temperature=0.1, max_tokens=50, scenario="doctor_foody_chat")
+
+            if raw_content:
+                data = clean_json_response(raw_content)
+                is_compound = data.get('is_compound', False)
+                self._validation_cache[phrase] = is_compound
+                return is_compound
         
         except Exception as e:
             print(f" Compound detection error: {str(e)}")
@@ -428,34 +393,12 @@ Output: [{{"name": "bhetki fish", "qty": "some"}}, {{"name": "coriander powder",
 Now extract from: "{text}"
 """
 
-            payload = {
-                "model": self.llm_model,
-                "prompt": prompt,
-                "stream": False,
-                "format": "json",
-                "options": {
-                    "temperature": 0.1,
-                    "num_predict": 500
-                }
-            }
-            
-            response = requests.post(self.llm_api_url, json=payload, timeout=800)
-            
-            if response.status_code != 200:
-                print(f" LLM extraction failed: {response.status_code}")
-                return []
-            
-            result = response.json()
-            raw_content = result.get('response', '').strip()
-            
+            raw_content = call_llm(prompt, json_mode=True, temperature=0.1, max_tokens=500, scenario="doctor_foody_chat")
+
             if not raw_content:
                 return []
-            
-            # Clean JSON
-            if raw_content.startswith('```'):
-                raw_content = raw_content.split('```json')[-1].split('```')[0].strip()
-            
-            llm_data = json.loads(raw_content)
+
+            llm_data = clean_json_response(raw_content)
             
             ingredients = []
             for item in llm_data:
@@ -621,35 +564,12 @@ Examples:
 Term: "{name}"
 """
 
-            payload = {
-                "model": self.llm_model,
-                "prompt": prompt,
-                "stream": False,
-                "format": "json",
-                "options": {
-                    "temperature": 0.1,
-                    "num_predict": 50
-                }
-            }
-            
-            response = requests.post(self.llm_api_url, json=payload, timeout=800)
-            
-            if response.status_code != 200:
-                print(f" LLM validation failed for '{name}': {response.status_code}")
-                # Default to True for unknown terms (be permissive)
-                return True
-            
-            result = response.json()
-            raw_content = result.get('response', '').strip()
-            
+            raw_content = call_llm(prompt, json_mode=True, temperature=0.1, max_tokens=50, scenario="doctor_foody_chat")
+
             if not raw_content:
                 return True
-            
-            # Clean JSON
-            if raw_content.startswith('```'):
-                raw_content = raw_content.split('```json')[-1].split('```')[0].strip()
-            
-            data = json.loads(raw_content)
+
+            data = clean_json_response(raw_content)
             is_ingredient = data.get('is_ingredient', True)
             
             print(f" LLM validated '{name}': {is_ingredient}")
@@ -887,24 +807,12 @@ Examples:
 - If sauce is needed: suggest specific type like "soy sauce", "fish sauce"
 """
 
-            payload = {
-                "model": self.llm_model,
-                "prompt": prompt,
-                "stream": False,
-                "format": "json",
-                "options": {"temperature": 0.3}
-            }
-            
-            response = requests.post(self.llm_api_url, json=payload, timeout=800)
-            response.raise_for_status()
-            result = response.json()
-            
-            raw_content = result.get('response', '').strip()
-            
+            raw_content = call_llm(prompt, json_mode=True, temperature=0.3, scenario="doctor_foody_chat")
+
             if not raw_content:
                 return {"spices": [], "basics": []}
-            
-            suggestions = json.loads(raw_content)
+
+            suggestions = clean_json_response(raw_content)
             
             existing_lower = [ing['name'].lower() for ing in ingredients]
             
@@ -970,33 +878,11 @@ IMPORTANT: Provide VARIED suggestions each time - don't always suggest the same 
 
 Respond with only valid JSON, no other text."""
 
-            payload = {
-                "model": self.llm_model,
-                "prompt": prompt,
-                "stream": False,
-                "format": "json",
-                "options": {
-                    "temperature": 0.5,  # Increased from 0.3 for more variety
-                    "num_predict": 300
-                }
-            }
-            
-            response = requests.post(self.llm_api_url, json=payload, timeout=800)
-            
-            if response.status_code == 200:
-                result = response.json()
-                response_text = result.get('response', '{}')
-                
-                # Clean and parse JSON
-                response_text = response_text.strip()
-                if response_text.startswith('```json'):
-                    response_text = response_text[7:]
-                if response_text.endswith('```'):
-                    response_text = response_text[:-3]
-                response_text = response_text.strip()
-                
-                analysis = json.loads(response_text)
-                
+            response_text = call_llm(prompt, json_mode=True, temperature=0.5, max_tokens=300, scenario="doctor_foody_chat")
+
+            if response_text:
+                analysis = clean_json_response(response_text)
+
                 return {
                     'feasible': analysis.get('feasible', True),
                     'missing_essentials': analysis.get('missing_essentials', []),

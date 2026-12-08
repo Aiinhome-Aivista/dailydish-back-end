@@ -1,6 +1,5 @@
-import requests
-import os
 import json
+from services.llm_service import call_llm, clean_json_response
 
 def get_cuisine_common_items_controller(user_id, data):
     cuisine = data.get('cuisine')
@@ -23,28 +22,18 @@ def get_cuisine_common_items_controller(user_id, data):
     Ensure the list is comprehensive and specific to {cuisine}.
     """
 
-    api_url = os.getenv("MISTRAL_API_URL")
-    model = os.getenv("MISTRAL_MODEL")
-
-    payload = {
-        "model": model,
-        "prompt": prompt,
-        "stream": False,
-        "format": "json",
-        "options": { "temperature": 0.3 } 
-    }
-
     try:
-        response = requests.post(api_url, json=payload, timeout=700)
-        response.raise_for_status()
-        result = response.json()
-        
-        raw_content = result.get('response')
+        raw_content = call_llm(
+            prompt,
+            json_mode=True,
+            temperature=0.3,
+            scenario="cuisine_essentials"
+        )
 
         if not raw_content:
-             return {"status": "error", "message": "AI returned an empty response."}, 500
+            return {"status": "error", "message": "AI returned an empty response."}, 500
 
-        common_items = json.loads(raw_content.strip())
+        common_items = clean_json_response(raw_content)
         
         return {
             "status": "success",

@@ -32,6 +32,16 @@ from controller.admin_register_login_controller import (
     admin_login_controller
 )
 from middleware.admin_auth_middleware import admin_token_required
+from controller.llm_config_controller import (
+    get_llm_configs_controller,
+    create_llm_config_controller,
+    update_llm_config_controller,
+    set_active_llm_config_controller,
+    delete_llm_config_controller,
+    test_llm_connection_controller,
+    get_llm_scenarios_controller,
+    update_llm_scenarios_controller
+)
 
 app = Flask(__name__)
 CORS(app) 
@@ -252,6 +262,59 @@ def get_rejected_posts(current_admin_id):
 @token_required
 def get_my_posts(current_user_id):
     response, status_code = get_user_community_posts_controller(current_user_id)
+    return jsonify(response), status_code
+
+# --- Admin Dynamic LLM Configuration Endpoints ---
+
+@app.route('/admin/llm-config', methods=['GET'])
+@admin_token_required
+def admin_get_llm_configs(current_admin_id):
+    response, status_code = get_llm_configs_controller()
+    return jsonify(response), status_code
+
+@app.route('/admin/llm-config', methods=['POST'])
+@admin_token_required
+def admin_create_llm_config(current_admin_id):
+    data = request.get_json(force=True, silent=True) or {}
+    response, status_code = create_llm_config_controller(data)
+    return jsonify(response), status_code
+
+@app.route('/admin/llm-config/<int:config_id>', methods=['PUT'])
+@admin_token_required
+def admin_update_llm_config(current_admin_id, config_id):
+    data = request.get_json(force=True, silent=True) or {}
+    response, status_code = update_llm_config_controller(config_id, data)
+    return jsonify(response), status_code
+
+@app.route('/admin/llm-config/<int:config_id>', methods=['DELETE'])
+@admin_token_required
+def admin_delete_llm_config(current_admin_id, config_id):
+    response, status_code = delete_llm_config_controller(config_id)
+    return jsonify(response), status_code
+
+@app.route('/admin/llm-config/<int:config_id>/activate', methods=['POST'])
+@admin_token_required
+def admin_activate_llm_config(current_admin_id, config_id):
+    response, status_code = set_active_llm_config_controller(config_id)
+    return jsonify(response), status_code
+
+@app.route('/admin/llm-config/<int:config_id>/test', methods=['POST'])
+@admin_token_required
+def admin_test_llm_config(current_admin_id, config_id):
+    response, status_code = test_llm_connection_controller(config_id)
+    return jsonify(response), status_code
+
+@app.route('/admin/llm-scenarios', methods=['GET'])
+@admin_token_required
+def admin_get_llm_scenarios(current_admin_id):
+    response, status_code = get_llm_scenarios_controller()
+    return jsonify(response), status_code
+
+@app.route('/admin/llm-scenarios', methods=['PUT'])
+@admin_token_required
+def admin_update_llm_scenarios(current_admin_id):
+    data = request.get_json(force=True, silent=True) or {}
+    response, status_code = update_llm_scenarios_controller(data)
     return jsonify(response), status_code
 
 if __name__ == '__main__':
