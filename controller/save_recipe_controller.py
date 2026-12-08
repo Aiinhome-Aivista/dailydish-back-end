@@ -71,11 +71,23 @@ def get_saved_recipes_controller(user_id):
         cursor = conn.cursor(dictionary=True)
         
         query_sql = """
-            SELECT id, menu_name, image_url, description, cooking_time, 
-                   ingredients, cuisine_preference, number_of_people, saved_at 
-            FROM saved_recipes 
-            WHERE user_id = %s 
-            ORDER BY saved_at DESC
+            SELECT sr.id, sr.menu_name,
+                   COALESCE(
+                       (SELECT cp.image_url FROM community_posts cp
+                        JOIN saved_meals sm ON sm.id = cp.meal_id
+                        WHERE cp.user_id = sr.user_id
+                          AND sm.menu_name = sr.menu_name
+                          AND cp.image_url IS NOT NULL
+                          AND cp.image_url != ''
+                        ORDER BY cp.created_at DESC
+                        LIMIT 1),
+                       sr.image_url
+                   ) AS image_url,
+                   sr.description, sr.cooking_time,
+                   sr.ingredients, sr.cuisine_preference, sr.number_of_people, sr.saved_at
+            FROM saved_recipes sr
+            WHERE sr.user_id = %s
+            ORDER BY sr.saved_at DESC
         """
         cursor.execute(query_sql, (user_id,))
         recipes = cursor.fetchall()

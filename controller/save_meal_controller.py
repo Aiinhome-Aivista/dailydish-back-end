@@ -57,18 +57,42 @@ def get_saved_meal_controller(user_id):
     try:
         cursor = conn.cursor(dictionary=True)
 
-        query = "SELECT id, menu_name, full_details, saved_at FROM saved_meals WHERE user_id = %s ORDER BY saved_at DESC"
+        query = """
+            SELECT sm.id, sm.menu_name, sm.full_details, sm.saved_at,
+                   COALESCE(
+                       (SELECT cp.image_url FROM community_posts cp
+                        WHERE cp.meal_id = sm.id
+                          AND cp.image_url IS NOT NULL
+                          AND cp.image_url != ''
+                        ORDER BY cp.created_at DESC
+                        LIMIT 1),
+                       (SELECT sr.image_url FROM saved_recipes sr
+                        WHERE sr.user_id = sm.user_id
+                          AND sr.menu_name = sm.menu_name
+                          AND sr.image_url IS NOT NULL
+                          AND sr.image_url != ''
+                        ORDER BY sr.saved_at DESC
+                        LIMIT 1)
+                   ) AS image_url
+            FROM saved_meals sm
+            WHERE sm.user_id = %s
+            ORDER BY sm.saved_at DESC
+        """
         cursor.execute(query, (user_id,))
         records = cursor.fetchall()
 
         saved_list = []
         for row in records:
             meal_details = json.loads(row['full_details'])
-            
+            resolved_image = row.get('image_url') or meal_details.get('image_url')
+            if resolved_image and not meal_details.get('image_url'):
+                meal_details['image_url'] = resolved_image
+
             saved_list.append({
                 "id": row['id'],
                 "menu_name": row['menu_name'],
-                "saved_at": row['saved_at'].strftime("%Y-%m-%d %H:%M:%S"), 
+                "image_url": resolved_image,
+                "saved_at": row['saved_at'].strftime("%Y-%m-%d %H:%M:%S"),
                 "details": meal_details
             })
 

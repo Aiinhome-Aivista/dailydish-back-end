@@ -1,12 +1,58 @@
 import os
 import json
+from uuid import uuid4
 from werkzeug.utils import secure_filename
 from database.db import get_db_connection
 
-UPLOAD_FOLDER = 'static/uploads/community'
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"}
+ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 
-if not os.path.exists(UPLOAD_FOLDER):
-    os.makedirs(UPLOAD_FOLDER)
+
+def get_upload_root() -> str:
+    """Returns the absolute root directory for uploaded files from UPLOAD_DIR (.env)."""
+    raw_dir = (os.getenv("UPLOAD_DIR") or "static/uploads").strip()
+    if os.path.isabs(raw_dir):
+        return raw_dir
+    return os.path.join(BASE_DIR, raw_dir)
+
+
+def _save_community_image(image_file):
+    """Validates and saves a community post image with a UUID prefix. Returns (db_path, error_tuple)."""
+    if not image_file or not image_file.filename:
+        return None, None
+
+    safe_name = secure_filename(image_file.filename)
+    _, ext = os.path.splitext(safe_name.lower())
+    mimetype = (image_file.mimetype or "").lower()
+
+    if ext not in ALLOWED_IMAGE_EXTENSIONS or (mimetype and mimetype not in ALLOWED_IMAGE_TYPES):
+        return None, ({"status": "error", "message": "Only JPG, PNG, WEBP, and GIF images are supported."}, 400)
+
+    unique_filename = f"{uuid4().hex}_{safe_name}"
+    community_dir = os.path.join(get_upload_root(), "community")
+    os.makedirs(community_dir, exist_ok=True)
+    image_file.save(os.path.join(community_dir, unique_filename))
+    return f"uploads/community/{unique_filename}", None
+
+
+def _delete_existing_image(image_db_path: str):
+    """Safely deletes an old uploaded image, supporting both uploads/... and legacy static/uploads/... paths."""
+    if not image_db_path:
+        return
+    clean = image_db_path.lstrip("/\\")
+    candidates = [os.path.join(BASE_DIR, clean)]
+    if clean.startswith("uploads/") or clean.startswith("uploads\\"):
+        rel = clean[len("uploads/"):]
+        candidates.insert(0, os.path.join(get_upload_root(), rel))
+
+    for path in candidates:
+        if os.path.exists(path) and os.path.isfile(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            break
 
 
 # =====================================================
@@ -21,13 +67,9 @@ def share_to_community_controller(user_id, data, image_file=None):
     if not meal_id or rating is None:
         return {"status": "error", "message": "Meal ID and rating are required."}, 400
 
-    image_db_path = None
-
-    if image_file and image_file.filename != '':
-        filename = secure_filename(image_file.filename)
-        save_location = os.path.join(UPLOAD_FOLDER, filename)
-        image_file.save(save_location)
-        image_db_path = f"{UPLOAD_FOLDER}/{filename}"
+    image_db_path, err = _save_community_image(image_file)
+    if err:
+        return err
 
     conn = get_db_connection()
     if not conn:
@@ -300,18 +342,12 @@ def edit_post_controller(user_id, post_id, data, image_file=None):
 
     # If new image uploaded
     if image_file and image_file.filename != '':
-        filename = secure_filename(image_file.filename)
-        save_location = os.path.join(UPLOAD_FOLDER, filename)
-        image_file.save(save_location)
-
-        # Delete old image
-        if post['image_url'] and os.path.exists(post['image_url']):
-            try:
-                os.remove(post['image_url'])
-            except:
-                pass
-
-        image_db_path = f"{UPLOAD_FOLDER}/{filename}"
+        new_path, err = _save_community_image(image_file)
+        if err:
+            conn.close()
+            return err
+        _delete_existing_image(post['image_url'])
+        image_db_path = new_path
 
     update_query = """
         UPDATE community_posts

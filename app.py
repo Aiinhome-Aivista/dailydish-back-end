@@ -1,4 +1,4 @@
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
 from controller.common_ingredients_controller import get_cuisine_common_items_controller
 from controller.save_meal_controller import delete_saved_meal_controller, get_saved_meal_controller, save_meal_controller
@@ -24,7 +24,8 @@ from controller.community_controller import (
     approve_post_controller,
     reject_post_controller,
     edit_post_controller,
-    delete_post_controller
+    delete_post_controller,
+    get_upload_root
 )
 from services.captcha_service import generate_captcha
 from controller.admin_register_login_controller import (
@@ -49,6 +50,10 @@ CORS(app)
 @app.route('/')
 def home():
     return "Welcome to the Recipe Generator API!"
+
+@app.route('/uploads/<path:filename>', methods=['GET'])
+def serve_uploaded_file(filename):
+    return send_from_directory(get_upload_root(), filename)
 
 @app.route('/register', methods=['POST'])
 def register():

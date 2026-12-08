@@ -5,6 +5,7 @@ import requests
 import os
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from services.llm_service import call_llm
 import base64
 from functools import lru_cache
@@ -599,11 +600,13 @@ CRITICAL: Return ONLY the JSON array with {dynamic_limit} items. No text before 
 
         print(f" Successfully cleaned {len(recipes)} recipes")
 
-        # Generate images using Gemini API
-        print(" Generating images using Gemini API...")
-        for recipe in recipes:
-            menu_name = recipe.get('menu_name', 'food')
-            recipe['image_url'] = generate_image_with_gemini(menu_name)
+        # Generate image prompts in parallel for faster response
+        print(f" Generating images in parallel for {len(recipes)} recipes...")
+        menu_names = [recipe.get('menu_name', 'food') for recipe in recipes]
+        with ThreadPoolExecutor(max_workers=min(5, len(menu_names) or 1)) as executor:
+            image_urls = list(executor.map(generate_image_with_gemini, menu_names))
+        for recipe, img_url in zip(recipes, image_urls):
+            recipe['image_url'] = img_url
         
         # Save to database
         if conn:

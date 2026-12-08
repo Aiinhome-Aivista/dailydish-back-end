@@ -504,12 +504,75 @@ def format_suitability_output(suitability_data):
     }
 
 
+def _attach_recipe_image(user_id, menu_name, recipe_details: dict):
+    """Attaches user-uploaded community image or saved recipe image if available."""
+    try:
+        img_conn = get_db_connection()
+        if img_conn:
+            img_cur = img_conn.cursor(dictionary=True)
+            img_cur.execute(
+                """
+                SELECT COALESCE(
+                    (SELECT cp.image_url FROM community_posts cp
+                     JOIN saved_meals sm ON sm.id = cp.meal_id
+                     WHERE cp.user_id = %s AND sm.menu_name = %s
+                       AND cp.image_url IS NOT NULL AND cp.image_url != ''
+                     ORDER BY cp.created_at DESC LIMIT 1),
+                    (SELECT sr.image_url FROM saved_recipes sr
+                     WHERE sr.user_id = %s AND sr.menu_name = %s
+                       AND sr.image_url IS NOT NULL AND sr.image_url != ''
+                     ORDER BY sr.saved_at DESC LIMIT 1)
+                ) AS image_url
+                """,
+                (user_id, menu_name, user_id, menu_name),
+            )
+            img_row = img_cur.fetchone()
+            img_cur.close()
+            img_conn.close()
+            if img_row and img_row.get("image_url"):
+                recipe_details["image_url"] = img_row["image_url"]
+    except Exception as img_err:
+        print(f"Image lookup warning: {str(img_err)}")
+
+
 def get_recipe_details_controller(user_id, data):
     menu_name = data.get('menu_name')
     cooking_time = data.get('cooking_time')
-    
+    from_saved = bool(data.get('from_saved'))
+
     if not menu_name or not cooking_time:
         return {"status": "error", "message": "menu_name and cooking_time are required."}, 400
+
+    # If opened from Saved Recipes, return cached full_details from saved_meals if already saved
+    if from_saved:
+        cache_conn = get_db_connection()
+        if cache_conn:
+            try:
+                cache_cur = cache_conn.cursor(dictionary=True)
+                cache_cur.execute(
+                    """
+                    SELECT full_details FROM saved_meals
+                    WHERE user_id = %s AND menu_name = %s
+                    ORDER BY saved_at DESC LIMIT 1
+                    """,
+                    (user_id, menu_name),
+                )
+                saved_row = cache_cur.fetchone()
+                cache_cur.close()
+                if saved_row and saved_row.get("full_details"):
+                    cached_details = json.loads(saved_row["full_details"])
+                    _attach_recipe_image(user_id, menu_name, cached_details)
+                    return {
+                        "status": "success",
+                        "user_id": user_id,
+                        "from_cache": True,
+                        "details": cached_details,
+                    }, 200
+            except Exception as cache_err:
+                print(f"Saved meal cache lookup warning: {str(cache_err)}")
+            finally:
+                if cache_conn.is_connected():
+                    cache_conn.close()
     
     conn = get_db_connection()
     user_context = {}
@@ -781,7 +844,9 @@ FINAL VERIFICATION:
                     "Nutritional suitability analysis is temporarily unavailable. Please consult a nutritionist for personalized dietary advice."
                 ]
             }
-        
+
+        _attach_recipe_image(user_id, menu_name, recipe_details)
+
         return {
             "status": "success",
             "user_id": user_id,
