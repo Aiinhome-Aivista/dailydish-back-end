@@ -309,6 +309,16 @@ class IngredientValidator:
 # ============================================================================
 # GEMINI-POWERED IMAGE GENERATION HELPER
 # ============================================================================
+def _get_recipe_upload_dir() -> str:
+    raw_dir = (os.getenv("UPLOAD_DIR") or "static/uploads").strip()
+    if not os.path.isabs(raw_dir):
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        raw_dir = os.path.join(base_dir, raw_dir)
+    recipes_dir = os.path.join(raw_dir, "recipes")
+    os.makedirs(recipes_dir, exist_ok=True)
+    return recipes_dir
+
+
 def _build_image_url(encoded_prompt: str) -> str:
     base_url = os.getenv("IMAGE_GENERATION_BASE_URL", "").strip().rstrip("/")
     if not base_url:
@@ -316,11 +326,47 @@ def _build_image_url(encoded_prompt: str) -> str:
     return f"{base_url}/{encoded_prompt}?width=800&height=600&nologo=true"
 
 
+def _download_and_cache_image(image_url: str, menu_name: str) -> str:
+    """Download generated image, verify it is a valid image, cache in uploads/recipes, or return '' on failure."""
+    if not image_url:
+        return ""
+    slug = hashlib.sha256(menu_name.strip().lower().encode("utf-8")).hexdigest()[:16]
+    filename = f"{slug}.jpg"
+    recipes_dir = _get_recipe_upload_dir()
+    file_path = os.path.join(recipes_dir, filename)
+
+    if os.path.exists(file_path) and os.path.getsize(file_path) > 5000:
+        return f"uploads/recipes/{filename}"
+
+    try:
+        resp = requests.get(image_url, timeout=18)
+        content_type = (resp.headers.get("content-type") or "").lower()
+        if resp.status_code != 200 or not content_type.startswith("image/") or len(resp.content) < 5000:
+            print(f" Image fetch failed/rate-limited ({resp.status_code}, {content_type}), falling back to default")
+            return ""
+        # Reject known error/rate-limit headers if present
+        if resp.headers.get("x-error") or resp.headers.get("retry-after"):
+            print(" Image API returned rate-limit header, falling back to default")
+            return ""
+
+        with open(file_path, "wb") as f:
+            f.write(resp.content)
+        return f"uploads/recipes/{filename}"
+    except Exception as fetch_err:
+        print(f" Image download error: {fetch_err}, falling back to default")
+        return ""
+
+
 def generate_image_with_gemini(menu_name):
     """
     Generate recipe image using configured LLM (image_prompt scenario) to create detailed prompt,
-    then use IMAGE_GENERATION_BASE_URL from .env for actual image generation
+    then fetch & cache via IMAGE_GENERATION_BASE_URL, returning '' on failure so frontend uses default image.
     """
+    slug = hashlib.sha256(menu_name.strip().lower().encode("utf-8")).hexdigest()[:16]
+    cached_path = os.path.join(_get_recipe_upload_dir(), f"{slug}.jpg")
+    if os.path.exists(cached_path) and os.path.getsize(cached_path) > 5000:
+        return f"uploads/recipes/{slug}.jpg"
+
     try:
         prompt_text = f"""Create a detailed, professional image prompt for food photography of "{menu_name}".
 
@@ -349,22 +395,23 @@ Return ONLY the prompt text, nothing else."""
 
             encoded_prompt = requests.utils.quote(clean_prompt)
             image_url = _build_image_url(encoded_prompt)
-
             print(f" ✓ Generated prompt: {clean_prompt[:80]}...")
-            print(f" ✓ Image URL created successfully")
-            return image_url
+            return _download_and_cache_image(image_url, menu_name)
 
         # Fallback if prompt generation returns empty
         print(" Prompt generation failed, using simple method")
         clean_name = "".join(char for char in menu_name if char.isalnum() or char.isspace())
         search_query = clean_name.replace(" ", ",")
-        return _build_image_url(f"{search_query}%20food%20realistic")
+        return _download_and_cache_image(_build_image_url(f"{search_query}%20food%20realistic"), menu_name)
 
     except Exception as e:
         print(f" Image prompt error: {str(e)}, using fallback")
-        clean_name = "".join(char for char in menu_name if char.isalnum() or char.isspace())
-        search_query = clean_name.replace(" ", ",")
-        return _build_image_url(f"{search_query}%20food%20realistic")
+        try:
+            clean_name = "".join(char for char in menu_name if char.isalnum() or char.isspace())
+            search_query = clean_name.replace(" ", ",")
+            return _download_and_cache_image(_build_image_url(f"{search_query}%20food%20realistic"), menu_name)
+        except Exception:
+            return ""
 
 # ============================================================================
 # MAIN RECIPE CONTROLLER - IMPROVED JSON PARSING & PROMPT
@@ -600,15 +647,16 @@ CRITICAL: Return ONLY the JSON array with {dynamic_limit} items. No text before 
 
         print(f" Successfully cleaned {len(recipes)} recipes")
 
-        # Generate image prompts in parallel for faster response
-        print(f" Generating images in parallel for {len(recipes)} recipes...")
-        menu_names = [recipe.get('menu_name', 'food') for recipe in recipes]
-        with ThreadPoolExecutor(max_workers=min(5, len(menu_names) or 1)) as executor:
-            image_urls = list(executor.map(generate_image_with_gemini, menu_names))
-        for recipe, img_url in zip(recipes, image_urls):
-            recipe['image_url'] = img_url
-        
+        # Generate only index 0 image immediately to avoid concurrent API rate-limit;
+        # remaining dish images (index 1, 2, ...) are generated sequentially by frontend queue.
+        if recipes:
+            print(f" Generating initial image for index 0: {recipes[0].get('menu_name', 'food')}")
+            recipes[0]['image_url'] = generate_image_with_gemini(recipes[0].get('menu_name', 'food'))
+            for recipe in recipes[1:]:
+                recipe['image_url'] = ""
+
         # Save to database
+        generated_id = None
         if conn:
             try:
                 save_cursor = conn.cursor()
@@ -622,6 +670,7 @@ CRITICAL: Return ONLY the JSON array with {dynamic_limit} items. No text before 
                 save_cursor.execute(new_table_sql, (
                     user_id, ingredients_json, cuisine, people, cooking_time, preference, all_recipes_json
                 ))
+                generated_id = save_cursor.lastrowid
                 conn.commit()
                 save_cursor.fetchall()
                 save_cursor.close()
@@ -631,6 +680,13 @@ CRITICAL: Return ONLY the JSON array with {dynamic_limit} items. No text before 
             finally:
                 if conn:
                     conn.close()
+
+        batch_ctx = _build_context_label(ingredients_json, cuisine)
+        for recipe in recipes:
+            recipe['batch_context'] = batch_ctx
+            recipe['cuisine'] = cuisine or ""
+            if generated_id:
+                recipe['generated_id'] = generated_id
 
         print(f" Generated {len(recipes)} recipes successfully")
         return {
@@ -652,3 +708,184 @@ CRITICAL: Return ONLY the JSON array with {dynamic_limit} items. No text before 
         if conn: conn.close()
         print(f" Error: {str(e)}")
         return {"status": "error", "message": f"Recipe generation failed: {str(e)}"}, 500
+
+
+def _build_context_label(raw_ing, cuisine):
+    parts = []
+    if raw_ing:
+        try:
+            ing_list = json.loads(raw_ing) if isinstance(raw_ing, str) else raw_ing
+            if isinstance(ing_list, list) and ing_list:
+                parts.append(", ".join(i.get('name', str(i)) if isinstance(i, dict) else str(i) for i in ing_list))
+        except Exception:
+            pass
+    if cuisine:
+        parts.append(str(cuisine))
+    return " + ".join(p for p in parts if p)
+
+
+def get_latest_generated_recipes_controller(user_id):
+    """Fetch ALL generated_recipes rows for user joined with saved_recipes, saved_meals, and community images via SP."""
+    conn = get_db_connection()
+    if not conn:
+        return {"status": "error", "message": "Database connection failed."}, 500
+
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.callproc('sp_get_latest_generated_recipes', (user_id,))
+        result_sets = [res.fetchall() for res in cursor.stored_results()]
+        cursor.close()
+
+        all_rows = result_sets[0] if len(result_sets) > 0 else []
+        saved_rows = result_sets[1] if len(result_sets) > 1 else []
+        meal_rows = result_sets[2] if len(result_sets) > 2 else []
+        community_rows = result_sets[3] if len(result_sets) > 3 else []
+
+        if not all_rows:
+            return {
+                "status": "success",
+                "data": {"recipes": [], "context": ""}
+            }, 200
+
+        saved_names = {(r.get('menu_name') or '').strip().lower() for r in saved_rows}
+        meal_names = {(r.get('menu_name') or '').strip().lower() for r in meal_rows}
+        community_images = {}
+        for row in community_rows:
+            key = (row.get('menu_name') or '').strip().lower()
+            if key and key not in community_images and row.get('image_url'):
+                community_images[key] = row['image_url']
+
+        merged_recipes = []
+        seen_names = set()
+        for row in all_rows:
+            row_id = row.get('id')
+            row_cuisine = row.get('cuisine_preference') or ''
+            row_context = _build_context_label(row.get('ingredients'), row_cuisine)
+            raw_list = row.get('recipe_list')
+            row_recipes = json.loads(raw_list) if isinstance(raw_list, str) else (raw_list or [])
+            for rec in row_recipes:
+                if not isinstance(rec, dict):
+                    continue
+                key = (rec.get('menu_name') or '').strip().lower()
+                if not key or key in seen_names:
+                    continue
+                seen_names.add(key)
+                rec['generated_id'] = row_id
+                rec['batch_context'] = row_context
+                rec['cuisine'] = row_cuisine
+                rec['is_saved'] = key in saved_names
+                rec['is_in_meal_plan'] = key in meal_names
+                if key in community_images:
+                    rec['image_url'] = community_images[key]
+                merged_recipes.append(rec)
+
+        latest_context = _build_context_label(all_rows[0].get('ingredients'), all_rows[0].get('cuisine_preference'))
+
+        return {
+            "status": "success",
+            "data": {
+                "recipes": merged_recipes,
+                "context": latest_context
+            }
+        }, 200
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to load generated recipes: {str(e)}"}, 500
+    finally:
+        if conn and conn.is_connected():
+            conn.close()
+
+
+def generate_dish_image_controller(user_id, data):
+    """Generate and cache a single dish image sequentially and persist into generated_recipes via SP."""
+    menu_name = (data.get('menu_name') or '').strip()
+    generated_id = data.get('generated_id')
+    if not menu_name:
+        return {"status": "error", "message": "menu_name is required."}, 400
+
+    image_url = generate_image_with_gemini(menu_name)
+    if image_url and generated_id:
+        conn = get_db_connection()
+        if conn:
+            try:
+                cursor = conn.cursor(dictionary=True)
+                cursor.execute(
+                    "SELECT recipe_list FROM generated_recipes WHERE id = %s AND user_id = %s LIMIT 1",
+                    (generated_id, user_id),
+                )
+                row = cursor.fetchone()
+                if row and row.get('recipe_list'):
+                    rlist = json.loads(row['recipe_list']) if isinstance(row['recipe_list'], str) else row['recipe_list']
+                    target = menu_name.lower()
+                    updated = False
+                    for item in rlist or []:
+                        if isinstance(item, dict) and (item.get('menu_name') or '').strip().lower() == target:
+                            item['image_url'] = image_url
+                            updated = True
+                            break
+                    if updated:
+                        cursor.callproc(
+                            'sp_update_generated_recipe_image',
+                            (user_id, int(generated_id), json.dumps(rlist)),
+                        )
+                        conn.commit()
+                cursor.close()
+            except Exception as db_err:
+                print(f"Sequential image DB update warning: {db_err}")
+            finally:
+                if conn and conn.is_connected():
+                    conn.close()
+
+    return {
+        "status": "success",
+        "menu_name": menu_name,
+        "image_url": image_url or ""
+    }, 200
+
+
+def delete_generated_recipe_controller(user_id, data):
+    """Delete a single dish or whole batch from generated_recipes via SP (never touches saved_recipes/saved_meals)."""
+    generated_id = data.get('generated_id')
+    menu_name = (data.get('menu_name') or '').strip()
+
+    if not generated_id:
+        return {"status": "error", "message": "generated_id is required."}, 400
+
+    conn = get_db_connection()
+    if not conn:
+        return {"status": "error", "message": "Database connection failed."}, 500
+
+    try:
+        cursor = conn.cursor(dictionary=True)
+        if not menu_name:
+            cursor.callproc('sp_delete_generated_recipe', (user_id, int(generated_id), None, 1))
+            conn.commit()
+            cursor.close()
+            return {"status": "success", "message": "Generated batch deleted successfully."}, 200
+
+        cursor.execute(
+            "SELECT recipe_list FROM generated_recipes WHERE id = %s AND user_id = %s LIMIT 1",
+            (int(generated_id), user_id),
+        )
+        row = cursor.fetchone()
+        if not row:
+            cursor.close()
+            return {"status": "error", "message": "Generated recipe batch not found."}, 404
+
+        rlist = json.loads(row['recipe_list']) if isinstance(row['recipe_list'], str) else (row['recipe_list'] or [])
+        target = menu_name.lower()
+        remaining = [
+            item for item in rlist
+            if not (isinstance(item, dict) and (item.get('menu_name') or '').strip().lower() == target)
+        ]
+
+        delete_row = 1 if len(remaining) == 0 else 0
+        updated_json = None if delete_row == 1 else json.dumps(remaining)
+        cursor.callproc('sp_delete_generated_recipe', (user_id, int(generated_id), updated_json, delete_row))
+        conn.commit()
+        cursor.close()
+        return {"status": "success", "message": "Generated dish removed successfully."}, 200
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to delete generated dish: {str(e)}"}, 500
+    finally:
+        if conn and conn.is_connected():
+            conn.close()

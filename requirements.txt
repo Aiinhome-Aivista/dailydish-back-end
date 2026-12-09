@@ -12,3 +12,7 @@ Werkzeug==3.0.1
 
 # Environment Variable Management
 python-dotenv==1.0.0
+
+# Production WSGI Servers
+gunicorn==21.2.0
+waitress==3.0.0

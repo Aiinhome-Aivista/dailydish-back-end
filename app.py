@@ -1,5 +1,9 @@
-from flask import Flask, request, jsonify, send_from_directory
+from flask import Flask, request, jsonify, send_from_directory, Response
 from flask_cors import CORS
+import os
+import re
+from urllib.parse import quote
+from database.db import get_db_connection
 from controller.common_ingredients_controller import get_cuisine_common_items_controller
 from controller.save_meal_controller import delete_saved_meal_controller, get_saved_meal_controller, save_meal_controller
 from middleware.auth_middleware import token_required
@@ -11,7 +15,7 @@ from controller.register_login_controller import (
     send_password_reset_otp_controller,
     reset_password_controller
 )
-from controller.recipe_controller import generate_recipe_controller
+from controller.recipe_controller import generate_recipe_controller, get_latest_generated_recipes_controller, generate_dish_image_controller, delete_generated_recipe_controller
 from controller.doctor_foody_controller import doctor_foody_chat_controller
 from controller.save_recipe_controller import delete_saved_recipe_controller, get_saved_recipes_controller, save_menu_controller
 from controller.get_recipe_details_controller import get_recipe_details_controller, update_recipe_servings_controller 
@@ -55,6 +59,49 @@ def home():
 def serve_uploaded_file(filename):
     return send_from_directory(get_upload_root(), filename)
 
+@app.route('/sitemap-blog.xml', methods=['GET'])
+def sitemap_blog():
+    site_origin = os.getenv("SITE_ORIGIN", "https://example.com").strip().rstrip("/")
+    urls_xml = []
+    conn = get_db_connection()
+    if conn:
+        try:
+            cursor = conn.cursor(dictionary=True)
+            cursor.execute(
+                """
+                SELECT sm.menu_name, cp.created_at
+                  FROM community_posts cp
+                  JOIN saved_meals sm ON sm.id = cp.meal_id
+                 WHERE cp.status = 'approved'
+                 ORDER BY cp.created_at DESC
+                """
+            )
+            rows = cursor.fetchall()
+            cursor.close()
+            for row in rows:
+                menu_name = (row.get("menu_name") or "").strip().lower()
+                if not menu_name:
+                    continue
+                slug = quote(re.sub(r"\s+", "-", menu_name))
+                lastmod = row["created_at"].strftime("%Y-%m-%d") if row.get("created_at") else ""
+                lastmod_tag = f"<lastmod>{lastmod}</lastmod>" if lastmod else ""
+                urls_xml.append(
+                    f"  <url><loc>{site_origin}/blog/{slug}</loc>{lastmod_tag}<changefreq>weekly</changefreq><priority>0.8</priority></url>"
+                )
+        except Exception as e:
+            print(f"Sitemap blog error: {e}")
+        finally:
+            if conn.is_connected():
+                conn.close()
+
+    xml_body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + "\n".join(urls_xml)
+        + "\n</urlset>\n"
+    )
+    return Response(xml_body, mimetype="application/xml")
+
 @app.route('/register', methods=['POST'])
 def register():
     data = request.get_json()
@@ -96,6 +143,26 @@ def forgot_password_reset():
 def get_recipe(current_user_id):
     data = request.get_json()
     response, status_code = generate_recipe_controller(current_user_id, data)
+    return jsonify(response), status_code
+
+@app.route('/get-latest-generated-recipes', methods=['GET'])
+@token_required
+def get_latest_generated_recipes(current_user_id):
+    response, status_code = get_latest_generated_recipes_controller(current_user_id)
+    return jsonify(response), status_code
+
+@app.route('/generate-dish-image', methods=['POST'])
+@token_required
+def generate_dish_image(current_user_id):
+    data = request.get_json(force=True, silent=True) or {}
+    response, status_code = generate_dish_image_controller(current_user_id, data)
+    return jsonify(response), status_code
+
+@app.route('/delete-generated-recipe', methods=['POST'])
+@token_required
+def delete_generated_recipe(current_user_id):
+    data = request.get_json(force=True, silent=True) or {}
+    response, status_code = delete_generated_recipe_controller(current_user_id, data)
     return jsonify(response), status_code
 
 @app.route('/cuisine-essentials', methods=['POST'])
@@ -323,4 +390,4 @@ def admin_update_llm_scenarios(current_admin_id):
     return jsonify(response), status_code
 
 if __name__ == '__main__':
-    app.run(debug=True, host="0.0.0.0", port=5000)
+    app.run(debug=False, host="0.0.0.0", port=5000)

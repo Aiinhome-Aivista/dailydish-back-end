@@ -1,10 +1,24 @@
 import json
 from database.db import get_db_connection
 
+def _normalize_image_path(url) -> str:
+    if not url or not isinstance(url, str):
+        return ""
+    clean = url.strip()
+    if clean.startswith('/assets/') or clean.startswith('/src/assets/'):
+        return ""
+    if '/uploads/' in clean:
+        return "uploads/" + clean.split('/uploads/', 1)[1].lstrip('/')
+    return clean
+
+
 def save_meal_controller(user_id, data):
     details = data.get('details')
     if not details:
         return {"status": "error", "message": "No meal details provided."}, 400
+
+    if isinstance(details, dict) and 'image_url' in details:
+        details['image_url'] = _normalize_image_path(details.get('image_url'))
 
     menu_name = details.get('menu_name')
     

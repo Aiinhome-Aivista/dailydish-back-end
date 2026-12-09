@@ -535,44 +535,124 @@ def _attach_recipe_image(user_id, menu_name, recipe_details: dict):
         print(f"Image lookup warning: {str(img_err)}")
 
 
+def _lookup_recipe_cache_via_sp(user_id, menu_name):
+    """Calls sp_get_cached_recipe_details and returns (cached_details, generated_id, generated_list, is_saved, is_in_meal_plan)."""
+    conn = get_db_connection()
+    if not conn:
+        return None, None, None, False, False
+
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.callproc('sp_get_cached_recipe_details', (user_id, menu_name))
+        row = None
+        for result in cursor.stored_results():
+            row = result.fetchone()
+            if row:
+                break
+        cursor.close()
+        if not row:
+            return None, None, None, False, False
+
+        is_saved = bool(row.get('is_saved'))
+        is_in_meal_plan = bool(row.get('is_in_meal_plan'))
+        resolved_image = row.get('resolved_image')
+        generated_id = row.get('generated_id')
+        generated_list_raw = row.get('generated_list')
+        generated_list = None
+        if generated_list_raw:
+            try:
+                generated_list = json.loads(generated_list_raw) if isinstance(generated_list_raw, str) else generated_list_raw
+            except Exception:
+                generated_list = None
+
+        # Priority 1 & 2: saved_meals or saved_recipes
+        for raw_details in (row.get('saved_meal_details'), row.get('saved_recipe_details')):
+            if raw_details:
+                try:
+                    parsed = json.loads(raw_details) if isinstance(raw_details, str) else raw_details
+                    if isinstance(parsed, dict):
+                        if resolved_image:
+                            parsed['image_url'] = resolved_image
+                        return parsed, generated_id, generated_list, is_saved, is_in_meal_plan
+                except Exception:
+                    pass
+
+        # Priority 3: generated_recipes.recipe_list item matching menu_name
+        if isinstance(generated_list, list):
+            target = (menu_name or '').strip().lower()
+            for item in generated_list:
+                if isinstance(item, dict) and (item.get('menu_name') or '').strip().lower() == target:
+                    cached = item.get('full_details')
+                    if isinstance(cached, dict) and cached:
+                        if resolved_image:
+                            cached['image_url'] = resolved_image
+                        elif item.get('image_url') and not cached.get('image_url'):
+                            cached['image_url'] = item['image_url']
+                        return cached, generated_id, generated_list, is_saved, is_in_meal_plan
+
+        return None, generated_id, generated_list, is_saved, is_in_meal_plan
+    except Exception as sp_err:
+        print(f"SP cache lookup warning: {str(sp_err)}")
+        return None, None, None, False, False
+    finally:
+        if conn and conn.is_connected():
+            conn.close()
+
+
+def _save_recipe_cache_via_sp(user_id, menu_name, recipe_details, generated_id=None, generated_list=None):
+    """Persists full_details into generated_recipes, saved_recipes, and saved_meals via SP."""
+    if not user_id or not menu_name or not isinstance(recipe_details, dict):
+        return
+
+    updated_list_json = None
+    if generated_id and isinstance(generated_list, list):
+        target = menu_name.strip().lower()
+        updated = False
+        for item in generated_list:
+            if isinstance(item, dict) and (item.get('menu_name') or '').strip().lower() == target:
+                item['full_details'] = recipe_details
+                updated = True
+                break
+        if updated:
+            updated_list_json = json.dumps(generated_list)
+
+    conn = get_db_connection()
+    if not conn:
+        return
+    try:
+        cursor = conn.cursor()
+        cursor.callproc(
+            'sp_save_recipe_details_cache',
+            (user_id, menu_name, json.dumps(recipe_details), generated_id or 0, updated_list_json),
+        )
+        conn.commit()
+        cursor.close()
+    except Exception as sp_err:
+        print(f"SP cache save warning: {str(sp_err)}")
+    finally:
+        if conn and conn.is_connected():
+            conn.close()
+
+
 def get_recipe_details_controller(user_id, data):
     menu_name = data.get('menu_name')
     cooking_time = data.get('cooking_time')
-    from_saved = bool(data.get('from_saved'))
 
     if not menu_name or not cooking_time:
         return {"status": "error", "message": "menu_name and cooking_time are required."}, 400
 
-    # If opened from Saved Recipes, return cached full_details from saved_meals if already saved
-    if from_saved:
-        cache_conn = get_db_connection()
-        if cache_conn:
-            try:
-                cache_cur = cache_conn.cursor(dictionary=True)
-                cache_cur.execute(
-                    """
-                    SELECT full_details FROM saved_meals
-                    WHERE user_id = %s AND menu_name = %s
-                    ORDER BY saved_at DESC LIMIT 1
-                    """,
-                    (user_id, menu_name),
-                )
-                saved_row = cache_cur.fetchone()
-                cache_cur.close()
-                if saved_row and saved_row.get("full_details"):
-                    cached_details = json.loads(saved_row["full_details"])
-                    _attach_recipe_image(user_id, menu_name, cached_details)
-                    return {
-                        "status": "success",
-                        "user_id": user_id,
-                        "from_cache": True,
-                        "details": cached_details,
-                    }, 200
-            except Exception as cache_err:
-                print(f"Saved meal cache lookup warning: {str(cache_err)}")
-            finally:
-                if cache_conn.is_connected():
-                    cache_conn.close()
+    # Check DB cache via Stored Procedure (saved_meals -> saved_recipes -> generated_recipes)
+    cached_details, generated_id, generated_list, is_saved, is_in_meal_plan = _lookup_recipe_cache_via_sp(user_id, menu_name)
+    if cached_details:
+        _attach_recipe_image(user_id, menu_name, cached_details)
+        return {
+            "status": "success",
+            "user_id": user_id,
+            "from_cache": True,
+            "is_saved": is_saved,
+            "is_in_meal_plan": is_in_meal_plan,
+            "details": cached_details,
+        }, 200
     
     conn = get_db_connection()
     user_context = {}
@@ -846,10 +926,13 @@ FINAL VERIFICATION:
             }
 
         _attach_recipe_image(user_id, menu_name, recipe_details)
+        _save_recipe_cache_via_sp(user_id, menu_name, recipe_details, generated_id, generated_list)
 
         return {
             "status": "success",
             "user_id": user_id,
+            "is_saved": is_saved,
+            "is_in_meal_plan": is_in_meal_plan,
             "details": recipe_details
         }, 200
 
@@ -937,6 +1020,11 @@ def update_recipe_servings_controller(user_id, data):
                     "adult": ["Suitability analysis temporarily unavailable"],
                     "senior": ["Suitability analysis temporarily unavailable"]
                 }
+
+        target_menu = recipe_details.get('menu_name')
+        if target_menu:
+            _, gen_id, gen_list, _, _ = _lookup_recipe_cache_via_sp(user_id, target_menu)
+            _save_recipe_cache_via_sp(user_id, target_menu, recipe_details, gen_id, gen_list)
 
         return {
             "status": "success",
