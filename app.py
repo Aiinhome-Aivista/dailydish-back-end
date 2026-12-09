@@ -49,11 +49,35 @@ from controller.llm_config_controller import (
 )
 
 app = Flask(__name__)
-CORS(app) 
+CORS(app, resources={r"/*": {"origins": "*"}})
 
 @app.route('/')
 def home():
     return "Welcome to the Recipe Generator API!"
+
+@app.route('/health', methods=['GET'])
+def health_check():
+    db_status = "disconnected"
+    conn = get_db_connection()
+    if conn:
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+            cursor.close()
+            db_status = "connected"
+        except Exception:
+            db_status = "error"
+        finally:
+            if conn.is_connected():
+                conn.close()
+
+    status_code = 200 if db_status == "connected" else 503
+    return jsonify({
+        "status": "ok" if db_status == "connected" else "degraded",
+        "service": "DailyDish-Backend",
+        "database": db_status,
+    }), status_code
 
 @app.route('/uploads/<path:filename>', methods=['GET'])
 def serve_uploaded_file(filename):
@@ -61,7 +85,7 @@ def serve_uploaded_file(filename):
 
 @app.route('/sitemap-blog.xml', methods=['GET'])
 def sitemap_blog():
-    site_origin = os.getenv("SITE_ORIGIN", "https://example.com").strip().rstrip("/")
+    site_origin = (os.getenv("SITE_ORIGIN") or request.host_url).strip().rstrip("/")
     urls_xml = []
     conn = get_db_connection()
     if conn:
@@ -390,4 +414,4 @@ def admin_update_llm_scenarios(current_admin_id):
     return jsonify(response), status_code
 
 if __name__ == '__main__':
-    app.run(debug=False, host="0.0.0.0", port=5000)
+    app.run(debug=False, host="0.0.0.0", port=5014)
