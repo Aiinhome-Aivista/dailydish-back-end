@@ -1,6 +1,5 @@
 venv
 .env
-.txt
 .exe
 .pyc
 __pycache__
