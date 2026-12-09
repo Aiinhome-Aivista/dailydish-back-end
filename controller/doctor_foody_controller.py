@@ -83,8 +83,8 @@ class DoctorFoodyController:
             r'(\d+)\s*(piece|pieces|peace|peaces|pics?|pcs?)\s+(?:of\s+)?([a-z_]+(?:\s+[a-z_]+){0,2})(?=\s*(?:,|\sand\s|\.|\band\s|$))',
             # Spoons
             r'(\d+)\s*(spoon|spoons|tbsp|tsp)\s+(?:of\s+)?([a-z_]+(?:\s+[a-z_]+){0,2}?)(?:\s*(?:,|\sand\s|\.|\band\s|$))',
-            # Only match if NOT preceded by unit words like 'pieces', 'piece', 'pcs', etc.
-            r'(\d+)\s+(?!piece|pieces|peace|peaces|pics?|pcs?|spoon|spoons|tbsp|tsp|g|gm|kg|kgs|ml|l|ltr|litre|litres?|cup|cups|glass\s)([a-z_]+\s+(?:fish|chicken|egg|eggs|prawn|shrimp|crab|lobster|meat|pork|beef|mutton))(?:\s*(?:,|\sand\s|\.|\band\s|$))',
+            # Match countable items without explicit unit word (e.g., "2 potatoes", "3 onions", "2 katla fish")
+            r'(\d+)\s+(?!piece|pieces|peace|peaces|pics?|pcs?|spoon|spoons|tbsp|tsp|g|gm|kg|kgs|ml|l|ltr|litre|litres?|cup|cups|glass\s)([a-z_]+(?:\s+[a-z_]+)?)(?=\s*(?:,|\sand\s|\.|$))',
         ]
         
         for pattern in qty_first_patterns:
@@ -373,6 +373,8 @@ Rules:
 2. Do NOT include cooking methods, cuisine types, or non-food words
 3. Include quantities if specified
 4. Keep compound ingredients together (e.g., "bhetki fish", "coriander powder")
+5. Normalize any casual, misspelled, or regional names (e.g., "aloo" -> "potato", "piyaj" -> "onion") into clean English
+6. Normalize quantities into standard units: g, kg, ml, l, cup, tsp, tbsp, or "pieces" for countable items (e.g., "2 potatoes" or "potato 2" -> "2 pieces"). Only use "some" if NO quantity is mentioned.
 
 Output format (JSON array):
 [
@@ -381,11 +383,11 @@ Output format (JSON array):
 ]
 
 Examples:
-Input: "I want to cook with pumpkin and bitter gourd"
-Output: [{{"name": "pumpkin", "qty": "some"}}, {{"name": "bitter gourd", "qty": "some"}}]
+Input: "500g chicken, 2 potatoes, 2 tomatoes"
+Output: [{{"name": "chicken", "qty": "500g"}}, {{"name": "potatoes", "qty": "2 pieces"}}, {{"name": "tomatoes", "qty": "2 pieces"}}]
 
-Input: "I have 2kg chicken, some rice and tomatoes"
-Output: [{{"name": "chicken", "qty": "2kg"}}, {{"name": "rice", "qty": "some"}}, {{"name": "tomatoes", "qty": "some"}}]
+Input: "I have 2kg chicken, some rice and Potato"
+Output: [{{"name": "chicken", "qty": "2kg"}}, {{"name": "rice", "qty": "some"}}, {{"name": "potato", "qty": "some"}}]
 
 Input: "bhetki fish and coriander powder"
 Output: [{{"name": "bhetki fish", "qty": "some"}}, {{"name": "coriander powder", "qty": "some"}}]
@@ -399,18 +401,20 @@ Now extract from: "{text}"
                 return []
 
             llm_data = clean_json_response(raw_content)
-            
+            if isinstance(llm_data, dict):
+                llm_data = llm_data.get("ingredients") or llm_data.get("items") or []
+
             ingredients = []
             for item in llm_data:
                 if isinstance(item, dict) and 'name' in item:
                     name = item['name'].strip()
-                    qty = item.get('qty', 'some')
-                    
+                    qty = str(item.get('qty', 'some')).strip() or 'some'
+
                     if self._is_valid_ingredient(name):
                         ingredients.append({
                             "name": name.title(),
                             "qty": qty,
-                            "unclear": qty in ['some', 'few', 'little', 'bit']
+                            "unclear": qty.lower() in ['some', 'few', 'little', 'bit', 'unknown', '']
                         })
                         print(f" LLM extracted: {name} ({qty})")
             
