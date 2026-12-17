@@ -372,12 +372,43 @@ def edit_post_controller(user_id, post_id, data, image_file=None):
 # 7️ DELETE POST (USER OR ADMIN)
 # =====================================================
 
-def delete_post_controller(post_id):
+def delete_post_controller(post_id, user_id=None, is_admin=False):
+    """Delete a community post.
+
+    Users may delete only their own posts (user_id required). Admin moderation
+    passes is_admin=True to delete any post.
+    """
+    if not post_id:
+        return {"status": "error", "message": "post_id is required"}, 400
+    if not is_admin and not user_id:
+        return {"status": "error", "message": "Authentication required"}, 401
+
     conn = get_db_connection()
-    cursor = conn.cursor()
+    if conn is None:
+        return {"status": "error", "message": "Database connection failed."}, 500
+    cursor = None
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("SELECT user_id FROM community_posts WHERE id = %s", (post_id,))
+        post = cursor.fetchone()
+        if not post:
+            return {"status": "error", "message": "Post not found"}, 404
 
-    cursor.execute("DELETE FROM community_posts WHERE id = %s", (post_id,))
-    conn.commit()
-    conn.close()
-
-    return {"status": "success", "message": "Post deleted successfully"}, 200
+        if is_admin:
+            cursor.execute("DELETE FROM community_posts WHERE id = %s", (post_id,))
+        else:
+            if post["user_id"] != user_id:
+                return {"status": "error", "message": "You can delete only your own posts"}, 403
+            cursor.execute(
+                "DELETE FROM community_posts WHERE id = %s AND user_id = %s",
+                (post_id, user_id),
+            )
+        conn.commit()
+        return {"status": "success", "message": "Post deleted successfully"}, 200
+    except Exception:
+        conn.rollback()
+        return {"status": "error", "message": "Could not delete post"}, 500
+    finally:
+        if cursor:
+            cursor.close()
+        conn.close()

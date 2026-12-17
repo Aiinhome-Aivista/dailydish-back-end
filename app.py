@@ -1,5 +1,7 @@
 from flask import Flask, request, jsonify, send_from_directory, Response
 from flask_cors import CORS
+from werkzeug.middleware.proxy_fix import ProxyFix
+from extensions import limiter, email_or_ip
 import os
 import re
 from urllib.parse import quote
@@ -32,10 +34,7 @@ from controller.community_controller import (
     get_upload_root
 )
 from services.captcha_service import generate_captcha
-from controller.admin_register_login_controller import (
-    admin_register_controller,
-    admin_login_controller
-)
+from controller.admin_register_login_controller import admin_login_controller
 from middleware.admin_auth_middleware import admin_token_required
 from controller.llm_config_controller import (
     get_llm_configs_controller,
@@ -50,6 +49,18 @@ from controller.llm_config_controller import (
 
 app = Flask(__name__)
 CORS(app, resources={r"/*": {"origins": "*"}})
+
+# Behind a reverse proxy the real client IP is in X-Forwarded-For; trust only N hops.
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=int(os.getenv("TRUSTED_PROXY_COUNT", "1")), x_proto=1, x_host=1)
+limiter.init_app(app)
+
+
+@app.errorhandler(429)
+def rate_limited(_err):
+    return jsonify({
+        "status": "error",
+        "message": "Too many requests. Please wait a moment and try again.",
+    }), 429
 
 @app.route('/')
 def home():
@@ -85,7 +96,7 @@ def serve_uploaded_file(filename):
 
 @app.route('/sitemap-blog.xml', methods=['GET'])
 def sitemap_blog():
-    site_origin = (os.getenv("SITE_ORIGIN") or request.host_url).strip().rstrip("/")
+    site_origin = (os.getenv("SITE_ORIGIN") or "https://mydishwizard.com").strip().rstrip("/")
     urls_xml = []
     conn = get_db_connection()
     if conn:
@@ -127,42 +138,53 @@ def sitemap_blog():
     return Response(xml_body, mimetype="application/xml")
 
 @app.route('/register', methods=['POST'])
+@limiter.limit("10 per hour")
 def register():
     data = request.get_json()
     response, status_code = register_controller(data)
     return jsonify(response), status_code
 
 @app.route('/check-email', methods=['GET'])
+@limiter.limit("30 per minute")
 def check_email():
     email = request.args.get('email', '')
     response, status_code = check_email_controller(email)
     return jsonify(response), status_code
 
 @app.route('/login', methods=['POST'])
+@limiter.limit("10 per minute")
+@limiter.limit("10 per hour", key_func=email_or_ip)
 def login():
     data = request.get_json()
     response, status_code = login_controller(data)
     return jsonify(response), status_code
 
 @app.route('/google-auth', methods=['POST'])
+@limiter.limit("20 per minute")
 def google_auth():
     data = request.get_json() or {}
     response, status_code = google_auth_controller(data)
     return jsonify(response), status_code
 
 @app.route('/forgot-password/send-otp', methods=['POST'])
+@limiter.limit("5 per 10 minutes")
+@limiter.limit("3 per hour", key_func=email_or_ip)
 def forgot_password_send_otp():
     data = request.get_json() or {}
     response, status_code = send_password_reset_otp_controller(data)
     return jsonify(response), status_code
 
 @app.route('/forgot-password/reset', methods=['POST'])
+@limiter.limit("10 per 10 minutes")
+@limiter.limit("10 per hour", key_func=email_or_ip)
 def forgot_password_reset():
     data = request.get_json() or {}
     response, status_code = reset_password_controller(data)
     return jsonify(response), status_code
 
 @app.route('/generate-recipe', methods=['POST'])
+@limiter.limit("20 per minute")
+@limiter.limit("200 per day")
 @token_required
 def get_recipe(current_user_id):
     data = request.get_json()
@@ -176,6 +198,8 @@ def get_latest_generated_recipes(current_user_id):
     return jsonify(response), status_code
 
 @app.route('/generate-dish-image', methods=['POST'])
+@limiter.limit("20 per minute")
+@limiter.limit("200 per day")
 @token_required
 def generate_dish_image(current_user_id):
     data = request.get_json(force=True, silent=True) or {}
@@ -190,6 +214,7 @@ def delete_generated_recipe(current_user_id):
     return jsonify(response), status_code
 
 @app.route('/cuisine-essentials', methods=['POST'])
+@limiter.limit("30 per minute")
 @token_required
 def get_cuisine_essentials(current_user_id):
     data = request.get_json()
@@ -197,6 +222,8 @@ def get_cuisine_essentials(current_user_id):
     return jsonify(response), status_code
 
 @app.route('/generate-recipe-details', methods=['POST'])
+@limiter.limit("30 per minute")
+@limiter.limit("300 per day")
 @token_required
 def get_recipe_details(current_user_id):
     data = request.get_json()
@@ -204,6 +231,7 @@ def get_recipe_details(current_user_id):
     return jsonify(response), status_code
 
 @app.route('/recipe/update-servings', methods=['POST'])
+@limiter.limit("30 per minute")
 @token_required
 def update_servings(current_user_id):
     data = request.get_json()
@@ -251,6 +279,8 @@ def delete_meal(current_user_id):
     return jsonify(result), status_code
 
 @app.route('/doctor-foody/chat', methods=['POST'])
+@limiter.limit("30 per minute")
+@limiter.limit("300 per day")
 def chat_endpoint():
     try:
         data = request.json
@@ -266,6 +296,7 @@ def chat_endpoint():
         }), 500
     
 @app.route('/share-to-community', methods=['POST'])
+@limiter.limit("20 per hour")
 @token_required
 def share_meal(current_user_id):
     data = request.form.to_dict()
@@ -279,22 +310,24 @@ def get_community_feed():
     return jsonify(response), status_code
 
 @app.route("/captcha", methods=["GET"])
+@limiter.limit("30 per minute")
 def get_captcha():
-    captcha_id, captcha_text = generate_captcha()
+    captcha_id, captcha_image = generate_captcha()
 
-    return jsonify({
+    # The answer is never returned - only the image and a signed, expiring token.
+    response = jsonify({
+        "status": "success",
         "captcha_id": captcha_id,
-        "captcha": captcha_text  
+        "captcha_image": captcha_image,
     })
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
-@app.route('/admin/register', methods=['POST'])
-def admin_register():
-    data = request.get_json()
-    response, status_code = admin_register_controller(data)
-    return jsonify(response), status_code
-
+# NOTE: public /admin/register was removed. Create admins with: python scripts/create_admin.py
 
 @app.route('/admin/login', methods=['POST'])
+@limiter.limit("5 per minute")
+@limiter.limit("20 per hour")
 def admin_login():
     data = request.get_json()
     response, status_code = admin_login_controller(data)
@@ -314,7 +347,7 @@ def edit_post(current_user_id):
 def delete_post(current_user_id):
     data = request.get_json()
     post_id = data.get("post_id")
-    response, status_code = delete_post_controller(post_id)
+    response, status_code = delete_post_controller(post_id, user_id=current_user_id)
     return jsonify(response), status_code
 
 @app.route('/admin/community/pending', methods=['GET'])
@@ -345,7 +378,7 @@ def reject_post(current_admin_id):
 def admin_delete_post(current_admin_id):
     data = request.get_json()
     post_id = data.get("post_id")
-    response, status_code = delete_post_controller(post_id)
+    response, status_code = delete_post_controller(post_id, is_admin=True)
     return jsonify(response), status_code
 
 @app.route('/admin/community/rejected', methods=['GET'])

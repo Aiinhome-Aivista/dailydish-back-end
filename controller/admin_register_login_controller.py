@@ -4,6 +4,7 @@ import re
 import os
 from werkzeug.security import generate_password_hash, check_password_hash
 from database.db import get_db_connection
+from services.captcha_service import verify_captcha
 
 
 def admin_register_controller(data):
@@ -58,6 +59,9 @@ def admin_login_controller(data):
 
     if not email or not password:
         return {"status": "error", "message": "Email and password required."}, 400
+
+    if not verify_captcha(data.get('captcha_id'), data.get('captcha')):
+        return {"status": "error", "message": "Invalid or expired captcha."}, 400
 
     conn = get_db_connection()
     if conn is None:

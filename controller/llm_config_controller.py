@@ -44,7 +44,6 @@ def _row_to_dict(row: dict) -> dict:
         "providerType": row["provider_type"],
         "modelName": row["model_name"],
         "baseUrl": row.get("base_url") or "",
-        "apiKey": api_key,
         "apiKeyMasked": masked_key,
         "hasApiKey": bool(api_key),
         "timeoutSeconds": int(row.get("timeout_seconds") or 600),
@@ -142,7 +141,9 @@ def update_llm_config_controller(config_id: int, payload: dict):
         provider_type = str(payload.get("providerType") or payload.get("providerName") or existing["provider_type"]).strip().lower()
         model_name = str(payload.get("modelName") if "modelName" in payload else existing["model_name"]).strip()
         base_url = (str(payload.get("baseUrl") or "").strip() or None) if "baseUrl" in payload else existing["base_url"]
-        api_key = (str(payload.get("apiKey") or "").strip() or None) if ("apiKey" in payload and payload["apiKey"] is not None) else existing["api_key"]
+        # Only overwrite the stored key when a new, non-empty key is submitted.
+        submitted_key = str(payload.get("apiKey") or "").strip()
+        api_key = submitted_key if submitted_key else existing["api_key"]
         timeout_seconds = int(payload.get("timeoutSeconds") or payload.get("timeout_seconds") or existing["timeout_seconds"] or 600)
         is_active = (1 if payload["isActive"] else 0) if "isActive" in payload else existing["is_active"]
 
