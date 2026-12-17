@@ -1,22 +1,27 @@
-# Web Framework & API
+# DailyDish / MyDishWizard backend
+# Python 3.10 - 3.12 recommended.   Install:  pip install -r requirements.txt
+# Run (Linux, behind nginx):  gunicorn -w 3 -b 127.0.0.1:5014 app:app
+# Run (Windows):              waitress-serve --listen=127.0.0.1:5014 app:app
+
+# --- Web framework & API ---
 Flask==3.0.0
+Werkzeug==3.0.1
 flask-cors==4.0.0
 requests==2.31.0
 
-# Database Connectivity
+# --- Database ---
 mysql-connector-python==8.2.0
 
-# Authentication & Security
+# --- Auth & config ---
 PyJWT==2.8.0
-Werkzeug==3.0.1
-
-# Environment Variable Management
 python-dotenv==1.0.0
 
-# Production WSGI Servers
-gunicorn==21.2.0
-waitress==3.0.0
-
-# CAPTCHA image rendering & rate limiting
+# --- CAPTCHA image rendering & rate limiting ---
 Pillow==10.4.0
 Flask-Limiter==3.5.0
+# Optional: only if RATELIMIT_STORAGE_URI=redis://... (recommended with several workers)
+# redis==5.0.8
+
+# --- Production WSGI server (pick by OS) ---
+gunicorn==21.2.0; sys_platform != "win32"
+waitress==3.0.0; sys_platform == "win32"
