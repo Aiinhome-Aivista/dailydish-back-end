@@ -8,7 +8,7 @@ from urllib.parse import quote
 from database.db import get_db_connection
 from controller.common_ingredients_controller import get_cuisine_common_items_controller
 from controller.save_meal_controller import delete_saved_meal_controller, get_saved_meal_controller, save_meal_controller
-from middleware.auth_middleware import token_required
+from middleware.auth_middleware import token_required, optional_token_required
 from controller.register_login_controller import (
     register_controller,
     login_controller,
@@ -185,7 +185,7 @@ def forgot_password_reset():
 @app.route('/generate-recipe', methods=['POST'])
 @limiter.limit("20 per minute")
 @limiter.limit("200 per day")
-@token_required
+@optional_token_required
 def get_recipe(current_user_id):
     data = request.get_json()
     response, status_code = generate_recipe_controller(current_user_id, data)
@@ -200,7 +200,7 @@ def get_latest_generated_recipes(current_user_id):
 @app.route('/generate-dish-image', methods=['POST'])
 @limiter.limit("20 per minute")
 @limiter.limit("200 per day")
-@token_required
+@optional_token_required
 def generate_dish_image(current_user_id):
     data = request.get_json(force=True, silent=True) or {}
     response, status_code = generate_dish_image_controller(current_user_id, data)
@@ -224,7 +224,7 @@ def get_cuisine_essentials(current_user_id):
 @app.route('/generate-recipe-details', methods=['POST'])
 @limiter.limit("30 per minute")
 @limiter.limit("300 per day")
-@token_required
+@optional_token_required
 def get_recipe_details(current_user_id):
     data = request.get_json()
     response, status_code = get_recipe_details_controller(current_user_id, data)
@@ -232,7 +232,7 @@ def get_recipe_details(current_user_id):
 
 @app.route('/recipe/update-servings', methods=['POST'])
 @limiter.limit("30 per minute")
-@token_required
+@optional_token_required
 def update_servings(current_user_id):
     data = request.get_json()
     response, status_code = update_recipe_servings_controller(current_user_id, data)

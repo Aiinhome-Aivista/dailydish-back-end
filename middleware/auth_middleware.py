@@ -32,3 +32,23 @@ def token_required(f):
 
         return f(current_user_id, *args, **kwargs)
     return decorated
+
+
+def optional_token_required(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        current_user_id = None
+        auth_header = request.headers.get('Authorization', '')
+        if auth_header.startswith('Bearer '):
+            token = auth_header.split(" ", 1)[1].strip()
+            if token:
+                try:
+                    secret = os.getenv("JWT_SECRET")
+                    algo = os.getenv("JWT_ALGO", "HS256").strip().replace('"', '').replace("'", "")
+                    data = jwt.decode(token, secret, algorithms=[algo])
+                    current_user_id = data.get('user_id')
+                except Exception:
+                    current_user_id = None
+
+        return f(current_user_id, *args, **kwargs)
+    return decorated

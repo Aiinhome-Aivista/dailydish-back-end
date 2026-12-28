@@ -427,6 +427,7 @@ def generate_recipe_controller(user_id, data):
     people = data.get('number_of_people')
     cooking_time = data.get('cooking_time')
     preference = data.get('cooking_preference')
+    preferred_dish = (data.get('preferred_dish') or '').strip()
 
     # Basic validation
     if not all([ingredients, cuisine, people, cooking_time, preference]):
@@ -447,7 +448,7 @@ def generate_recipe_controller(user_id, data):
     items_list = ", ".join([f"{i['name']} ({i['qty']})" for i in ingredients])
     ingredients_json = json.dumps(ingredients, sort_keys=True, separators=(',', ':'))
 
-    conn = get_db_connection()
+    conn = get_db_connection() if user_id else None
     if conn:
         try:
             cursor = conn.cursor()
@@ -488,7 +489,8 @@ Create EXACTLY {dynamic_limit} different recipes using ONLY these ingredients: {
 CUISINE: {cuisine}
 PEOPLE: {people}
 TIME: {cooking_time}
-OCCASION: {preference}
+OCCASION: {preference}{f'''
+PREFERRED DISH: {preferred_dish} (Include this dish or a close variation as the first recipe if feasible with the listed ingredients)''' if preferred_dish else ''}
 
 RULES:
 1. Create EXACTLY {dynamic_limit} recipes (different cooking methods: baked, pan-fried, steamed, grilled, etc.)
@@ -803,7 +805,7 @@ def generate_dish_image_controller(user_id, data):
         return {"status": "error", "message": "menu_name is required."}, 400
 
     image_url = generate_image_with_gemini(menu_name)
-    if image_url and generated_id:
+    if image_url and generated_id and user_id:
         conn = get_db_connection()
         if conn:
             try:

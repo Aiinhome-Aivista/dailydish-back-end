@@ -59,6 +59,8 @@ class DoctorFoodyController:
         ingredients = []
         
         text_lower = text.lower()
+        # Normalize hyphenated ingredient names like "all-purpose flour" -> "all purpose flour"
+        text_lower = re.sub(r'(?<=[a-z])-(?=[a-z])', ' ', text_lower)
         
         # Skip greetings
         if text_lower.strip() in ['hi', 'hello', 'hey', 'yes', 'no', 'ok', 'okay']:
@@ -76,15 +78,15 @@ class DoctorFoodyController:
         # PATTERN 1: Quantity FIRST (e.g., "500g chicken", "2 pieces fish")
         qty_first_patterns = [
             # Tight format for weights: "500g chicken", "2kg fish"
-            r'(\d+(?:\.\d+)?)(g|gm|kg|kgs|ml|l|ltr|litre|litres?|cup|cups|glass)\s+([a-z_]+(?:\s+[a-z_]+){0,2}?)(?:\s*(?:,|\sand\s|\.|\band\s|$))',
+            r'(\d+(?:\.\d+)?)(g|gm|kg|kgs|ml|l|ltr|litre|litres?|cup|cups|glass)\s+([a-z_]+(?:\s+[a-z_]+){0,3}?)(?:\s*(?:,|\sand\s|\.|\band\s|$))',
             # Spaced format for weights: "500 g chicken"
-            r'(\d+(?:\.\d+)?)\s+(g|gm|kg|kgs|ml|l|ltr|litre|litres?|cup|cups|glass)\s+([a-z_]+(?:\s+[a-z_]+){0,2}?)(?:\s*(?:,|\sand\s|\.|\band\s|$))',
+            r'(\d+(?:\.\d+)?)\s+(g|gm|kg|kgs|ml|l|ltr|litre|litres?|cup|cups|glass)\s+([a-z_]+(?:\s+[a-z_]+){0,3}?)(?:\s*(?:,|\sand\s|\.|\band\s|$))',
             # Match "2 pieces katla fish" OR "2pieces katla fish" (both spaced and tight)
-            r'(\d+)\s*(piece|pieces|peace|peaces|pics?|pcs?)\s+(?:of\s+)?([a-z_]+(?:\s+[a-z_]+){0,2})(?=\s*(?:,|\sand\s|\.|\band\s|$))',
-            # Spoons
-            r'(\d+)\s*(spoon|spoons|tbsp|tsp)\s+(?:of\s+)?([a-z_]+(?:\s+[a-z_]+){0,2}?)(?:\s*(?:,|\sand\s|\.|\band\s|$))',
+            r'(\d+(?:\.\d+)?)\s*(piece|pieces|peace|peaces|pics?|pcs?)\s+(?:of\s+)?([a-z_]+(?:\s+[a-z_]+){0,3})(?=\s*(?:,|\sand\s|\.|\band\s|$))',
+            # Spoons & small culinary measures
+            r'(\d+(?:\.\d+)?)\s*(spoon|spoons|tbsp|tsp|pinch|pinches|clove|cloves|slice|slices|dash|dashes|sprig|sprigs|bunch|bunches|handful|packet|packets|can|cans)\s+(?:of\s+)?([a-z_]+(?:\s+[a-z_]+){0,3}?)(?:\s*(?:,|\sand\s|\.|\band\s|$))',
             # Match countable items without explicit unit word (e.g., "2 potatoes", "3 onions", "2 katla fish")
-            r'(\d+)\s+(?!piece|pieces|peace|peaces|pics?|pcs?|spoon|spoons|tbsp|tsp|g|gm|kg|kgs|ml|l|ltr|litre|litres?|cup|cups|glass\s)([a-z_]+(?:\s+[a-z_]+)?)(?=\s*(?:,|\sand\s|\.|$))',
+            r'(\d+)\s+(?!piece|pieces|peace|peaces|pics?|pcs?|spoon|spoons|tbsp|tsp|pinch|pinches|clove|cloves|slice|slices|dash|dashes|sprig|sprigs|bunch|bunches|handful|packet|packets|can|cans|g|gm|kg|kgs|ml|l|ltr|litre|litres?|cup|cups|glass\s)([a-z_]+(?:\s+[a-z_]+)?)(?=\s*(?:,|\sand\s|\.|$))',
         ]
         
         for pattern in qty_first_patterns:
@@ -110,7 +112,7 @@ class DoctorFoodyController:
             r'(?<!\w)(?!and\s|or\s)([a-z_]+(?:\s+[a-z_]+)?)\s+(\d+(?:\.\d+)?)(g|gm|kg|kgs|ml|l|ltr|litre|litres?|cup|cups|glass)(?:\s*(?:,|\sand\s|\.|\band\s|$))',
             r'(?<!\w)(?!and\s|or\s)([a-z_]+(?:\s+[a-z_]+)?)\s+(\d+(?:\.\d+)?)\s+(g|gm|kg|kgs|ml|l|ltr|litre|litres?|cup|cups|glass)(?:\s*(?:,|\sand\s|\.|\band\s|$))',
             r'(?<!\w)(?!and\s|or\s)([a-z_]+(?:\s+[a-z_]+)?)\s+(\d+)\s*(piece|pieces|peace|peaces|pics?|pcs?)(?:\s*(?:,|\sand\s|\.|\band\s|$))',
-            r'(?<!\w)(?!and\s|or\s)([a-z_]+(?:\s+[a-z_]+)?)\s+(\d+)\s*(spoon|spoons|tbsp|tsp)(?:\s*(?:,|\sand\s|\.|\band\s|$))',
+            r'(?<!\w)(?!and\s|or\s)([a-z_]+(?:\s+[a-z_]+)?)\s+(\d+(?:\.\d+)?)\s*(spoon|spoons|tbsp|tsp|pinch|pinches|clove|cloves|slice|slices|dash|dashes|sprig|sprigs|bunch|bunches|handful|packet|packets|can|cans)(?:\s*(?:,|\sand\s|\.|\band\s|$))',
         ]
         
         for pattern in ing_first_patterns:
@@ -138,12 +140,21 @@ class DoctorFoodyController:
                 found_items.add(ing_clean.lower())
         
         # PATTERN 4: Standalone ingredients (e.g., "pumpkin", "bitter_gourd")
+        unit_words = {
+            'g', 'gm', 'kg', 'kgs', 'ml', 'l', 'ltr', 'litre', 'litres',
+            'cup', 'cups', 'glass', 'piece', 'pieces', 'peace', 'peaces', 'pic', 'pics', 'pcs',
+            'spoon', 'spoons', 'tbsp', 'tsp', 'pinch', 'pinches', 'clove', 'cloves',
+            'slice', 'slices', 'dash', 'dashes', 'sprig', 'sprigs', 'bunch', 'bunches',
+            'handful', 'packet', 'packets', 'can', 'cans', 'of'
+        }
         words_in_text = re.findall(r'\b([a-z_]+(?:\s+[a-z_]+)?)\b', text_lower)
         
         for word_phrase in words_in_text:
             if word_phrase in found_items:
                 continue
             if len(word_phrase) < 3:
+                continue
+            if any(w in unit_words for w in word_phrase.split()):
                 continue
             
             cleaned = self._clean_and_validate(word_phrase, text_lower)
@@ -350,6 +361,8 @@ Phrase: "{phrase}"
     def _is_noisy_input(self, text: str) -> bool:
         """Detect if input has excessive filler words"""
         text_lower = text.lower()
+        # Normalize hyphenated ingredient names like "all-purpose flour" -> "all purpose flour"
+        text_lower = re.sub(r'(?<=[a-z])-(?=[a-z])', ' ', text_lower)
         
         noise_indicators = [
             'want to', 'i want', 'going to', 'planning to',
@@ -632,6 +645,8 @@ Term: "{name}"
         2. Sequence format: "100g, 2pieces, 1cup" (matches order of unclear ingredients)
         """
         text_lower = text.lower()
+        # Normalize hyphenated ingredient names like "all-purpose flour" -> "all purpose flour"
+        text_lower = re.sub(r'(?<=[a-z])-(?=[a-z])', ' ', text_lower)
         
         # Fix common typos first
         text_lower = re.sub(r'(\d)o+(?=g(?!o)|gm|kg|ml|l(?!o)|cup)', r'\g<1>00', text_lower)
@@ -1062,6 +1077,8 @@ Respond with only valid JSON, no other text."""
     def extract_cuisine(self, text: str) -> Optional[str]:
         """Extract cuisine type - keep specific cuisines when mentioned"""
         text_lower = text.lower()
+        # Normalize hyphenated ingredient names like "all-purpose flour" -> "all purpose flour"
+        text_lower = re.sub(r'(?<=[a-z])-(?=[a-z])', ' ', text_lower)
         
         # First check for specific cuisines (they should take priority)
         specific_cuisines = {
@@ -1104,7 +1121,9 @@ Respond with only valid JSON, no other text."""
     
     def extract_people(self, text: str) -> Optional[int]:
         """Extract number of people - accepts both '2 people' and just '2'"""
-        text_lower = text.lower().strip()
+        text_lower = text.lower()
+        # Normalize hyphenated ingredient names like "all-purpose flour" -> "all purpose flour"
+        text_lower = re.sub(r'(?<=[a-z])-(?=[a-z])', ' ', text_lower).strip()
         
         patterns = [
             r'for\s+(\d+)\s+(?:people|person)',
@@ -1127,6 +1146,8 @@ Respond with only valid JSON, no other text."""
     def extract_preference(self, text: str) -> Optional[str]:
         """Extract cooking preference"""
         text_lower = text.lower()
+        # Normalize hyphenated ingredient names like "all-purpose flour" -> "all purpose flour"
+        text_lower = re.sub(r'(?<=[a-z])-(?=[a-z])', ' ', text_lower)
         
         if any(w in text_lower for w in ['special', 'party', 'celebration', 'guests']):
             return 'special_day'
@@ -1147,9 +1168,8 @@ Respond with only valid JSON, no other text."""
             unclear = [ing for ing in collected['ingredients'] if ing.get('unclear')]
             if unclear:
                 missing.append('unclear_quantities')
-            # ALWAYS ask for spices (even if user added spices in ingredients)
-            # Only skip if user explicitly answered the spices question
-            elif not collected.get('_spices_provided'):
+            # Ask for spices in ingredient-first flow unless already answered or user selected a specific dish
+            elif not collected.get('_spices_provided') and not collected.get('preferred_dish'):
                 missing.append('spices')
                 return missing
         
@@ -1263,7 +1283,9 @@ Respond with only valid JSON, no other text."""
     
     def detect_intent(self, text: str) -> str:
         """Detect user intent"""
-        text_lower = text.lower().strip()
+        text_lower = text.lower()
+        # Normalize hyphenated ingredient names like "all-purpose flour" -> "all purpose flour"
+        text_lower = re.sub(r'(?<=[a-z])-(?=[a-z])', ' ', text_lower).strip()
         
         confirm_phrases = [
             'confirm', 'generate', 'ready', 
@@ -1563,6 +1585,25 @@ Respond with only valid JSON, no other text."""
             if is_spices_question and new_ings:
                 collected['_spices_provided'] = True
                 print(f"User responded to spices question with ingredients")
+        elif not collected.get('ingredients') and intent not in ('skip_suggestions', 'add_all_suggestions'):
+            # Check if user typed a dish name like "vanilla sponge cake" instead of ingredients
+            dish_info = self._detect_dish_and_get_ingredients(message)
+            if dish_info:
+                dish_name = dish_info["dish_name"]
+                collected['preferred_dish'] = dish_name
+                return {
+                    "status": "success",
+                    "bot_name": "Doctor Foody",
+                    "response_type": "dish-ingredients-selector",
+                    "dish_name": dish_name,
+                    "suggested_ingredients": dish_info["suggested_ingredients"],
+                    "message": (
+                        f"It looks like you want to make **{dish_name}**! "
+                        f"Here are the common ingredients — adjust quantities, uncheck what you don't have, or add more ingredients below:"
+                    ),
+                    "collected_data": collected,
+                    "missing_fields": ['ingredients']
+                }, 200
         
         # Handle "no spices" or "yes" response
         missing = self.check_missing(collected)
@@ -1835,6 +1876,71 @@ Respond with only valid JSON, no other text."""
             "missing_fields": missing
         }, 200
 
+
+    def _detect_dish_and_get_ingredients(self, text: str) -> Optional[Dict]:
+        """Use LLM to detect if user entered a dish/recipe name and return dynamic common ingredients."""
+        cleaned = (text or '').strip()
+        if not cleaned or len(cleaned) < 3:
+            return None
+
+        prompt = f"""Analyze this user message in a cooking assistant: "{cleaned}"
+
+Is the user naming a prepared dish / recipe / baked item they want to cook (e.g. "vanilla sponge cake", "chicken biryani", "pancakes", "pasta alfredo") rather than listing raw ingredients?
+
+If YES, return JSON:
+{{
+  "is_dish_name": true,
+  "dish_name": "Proper Title Case Dish Name",
+  "suggested_ingredients": [
+    {{"name": "All-purpose flour", "qty": "200", "unit": "gm"}},
+    {{"name": "Sugar", "qty": "150", "unit": "gm"}}
+  ]
+}}
+Rules for suggested_ingredients:
+- Provide 5 to 8 realistic common ingredients needed for this specific dish.
+- Each item must have "name" (string), "qty" (numeric string like "200", "2", "1.5"), and "unit" (one of: "gm", "kg", "ml", "cup", "tbsp", "tsp", "pieces").
+- Do NOT hardcode unrelated dishes.
+
+If NO (it is a greeting, gibberish, or not a dish name), return:
+{{"is_dish_name": false}}
+
+Return ONLY valid JSON."""
+
+        try:
+            raw_content = call_llm(
+                prompt,
+                json_mode=True,
+                temperature=0.2,
+                max_tokens=500,
+                scenario="doctor_foody_chat"
+            )
+            if not raw_content:
+                return None
+            parsed = clean_json_response(raw_content)
+            if isinstance(parsed, dict) and parsed.get("is_dish_name") and parsed.get("suggested_ingredients"):
+                valid_units = {"gm", "kg", "ml", "cup", "tbsp", "tsp", "pieces"}
+                normalized = []
+                for item in parsed.get("suggested_ingredients", [])[:8]:
+                    if not isinstance(item, dict):
+                        continue
+                    name = str(item.get("name") or "").strip()
+                    qty = str(item.get("qty") or "1").strip()
+                    unit = str(item.get("unit") or "gm").strip().lower()
+                    if unit not in valid_units:
+                        unit = "gm"
+                    if name:
+                        normalized.append({"name": name, "qty": qty, "unit": unit})
+                if normalized:
+                    return {
+                        "dish_name": str(parsed.get("dish_name") or cleaned).strip(),
+                        "suggested_ingredients": normalized,
+                    }
+        except Exception as e:
+            print(f"Dish detection error: {e}")
+        return None
+
+    def doctor_foody_chat_noop(self):
+        pass
 
 def doctor_foody_chat_controller(user_id: str, data: Dict) -> Tuple[Dict, int]:
     """Main entry point"""

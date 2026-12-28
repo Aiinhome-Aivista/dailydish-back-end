@@ -506,6 +506,8 @@ def format_suitability_output(suitability_data):
 
 def _attach_recipe_image(user_id, menu_name, recipe_details: dict):
     """Attaches user-uploaded community image or saved recipe image if available."""
+    if not user_id:
+        return
     try:
         img_conn = get_db_connection()
         if img_conn:
@@ -537,6 +539,8 @@ def _attach_recipe_image(user_id, menu_name, recipe_details: dict):
 
 def _lookup_recipe_cache_via_sp(user_id, menu_name):
     """Calls sp_get_cached_recipe_details and returns (cached_details, generated_id, generated_list, is_saved, is_in_meal_plan)."""
+    if not user_id or not menu_name:
+        return None, None, None, False, False
     conn = get_db_connection()
     if not conn:
         return None, None, None, False, False
@@ -654,7 +658,7 @@ def get_recipe_details_controller(user_id, data):
             "details": cached_details,
         }, 200
     
-    conn = get_db_connection()
+    conn = get_db_connection() if user_id else None
     user_context = {}
     
     if conn:
@@ -673,6 +677,14 @@ def get_recipe_details_controller(user_id, data):
             conn.close()
         except Exception as db_err:
             print(f"Database Error: {str(db_err)}")
+
+    # Guest / stateless fallback from request payload
+    if not user_context and data.get('ingredients'):
+        user_context = {
+            "ingredients": data.get('ingredients') or [],
+            "cuisine": data.get('cuisine') or data.get('cuisine_preference') or "",
+            "people": int(data.get('people') or data.get('number_of_people') or 2),
+        }
 
     if not user_context:
         return {"status": "error", "message": "No base data found. Please generate a recipe list first."}, 404
